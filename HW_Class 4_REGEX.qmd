@@ -1,0 +1,598 @@
+---
+title: "Class 4 REGEX"
+format: pdf
+editor: source
+---
+
+Tutorial on gdscrapeR From: https://github.com/mguideng/gdscrapeR June 2019
+
+This is a tutorial on `gdscrapR` which is a web scraper for Glassdoor Reviews.
+
+```{r}
+#| label: clear-workspace
+############################################################################################
+############################################################################################
+# Clear workspace 
+rm(list = ls())
+############################################################################################
+```
+
+```{r}
+#| label: install-pacman-and-packages
+#| eval: false
+#######################################################################################################
+#######################################################################################################
+##################################LOADING PACKAGES#####################################################
+
+################################################################################
+#Do tryCatch here
+
+tryCatch(require(pacman),finally=utils:::install.packages(pkgs='pacman',repos='http://cran.r-project.org'));
+require(pacman)
+
+##if the above doesn't work, use this code##
+##tryCatch
+#detach("package:pacman", unload = TRUE)
+#install.packages("pacman", dependencies = TRUE)
+# ## install.packages("pacman")
+pacman::p_load(openxlsx, 
+               tidyverse, 
+               devtools,
+               conflicted,
+               lubridate,
+               sentimentr)
+
+#Loading libraries
+library(openxlsx)    # read, write, and style Excel workbooks (.xlsx)
+library(tidyverse)   # core meta-package: ggplot2, dplyr, tidyr, readr, purrr, tibble, stringr, forcats
+library(devtools)    # package development tools; used here for devtools::install_github()
+library(conflicted)  # explicit resolution of function-name conflicts across loaded packages
+library(lubridate)   # date/time parsing and arithmetic
+library(sentimentr)  # sentiment scoring for text/comments
+
+
+# devtools::install_github("mguideng/gdscrapeR")
+
+# library(gdscrapeR)
+```
+
+```{r}
+#| label: manual-install
+#| eval: true
+
+install_load_packages <- function(packages) {
+  installed <- rownames(installed.packages())
+  missing   <- setdiff(packages, installed)
+  if (length(missing) > 0) install.packages(missing, dependencies = TRUE)
+  suppressPackageStartupMessages(
+    invisible(lapply(packages, require, character.only = TRUE))
+  )
+}
+
+install_load_packages(c(
+  "tidyverse",   # core meta-package: ggplot2, dplyr, tidyr, readr, purrr, tibble, stringr, forcats
+  "janitor",     # data cleaning helpers (clean_names, tabyl, remove_empty, etc.)
+  "lubridate",   # date/time parsing and arithmetic
+  "openxlsx",    # read, write, and style Excel workbooks (.xlsx)
+  "conflicted",  # explicit resolution of function-name conflicts across packages
+  "devtools",    # package development tools
+  "sentimentr",  # sentiment scoring for text/comments
+  # "vader",       # VADER lexicon-based sentiment analysis, tuned for short/social text
+  "tidylog"      # adds informative console logging to dplyr/tidyr verbs; load LAST
+  
+))
+
+for (f in getNamespaceExports("tidylog")) {
+  conflicted::conflict_prefer(f, "tidylog", quiet = TRUE)
+}
+```
+
+Load the libraries
+
+```{r}
+#| label: load-libraries
+#| include: false
+
+suppressPackageStartupMessages({
+    library(tidyverse)                       # Core meta-package: ggplot2, dplyr, tidyr, readr, purrr, tibble, stringr, forcats
+    library(janitor)                         # Data cleaning helpers (clean_names, tabyl, remove_empty, etc.)
+    library(lubridate)                       # Date/time parsing and arithmetic
+    library(readxl)                          # Read Excel (.xls/.xlsx) files without external dependencies
+    library(conflicted)                      # Explicit resolution of function name conflicts across packages
+    library(sessioninfo)                     # Detailed R session/environment reporting for reproducibility
+    library(devtools)                        # Package development tools
+    library(sentimentr)                      # Sentiment scoring for text/comments
+    # library(vader)                           # VADER lexicon-based sentiment analysis, tuned for short/social text # Removed from CRAN
+    library(tidylog, warn.conflicts = FALSE) # Adds informative console logging to dplyr/tidyr verbs NOTE: MAKE SURE TO ALWAYS LOAD LAST!!!
+})
+
+for (f in getNamespaceExports("tidylog")) {
+  conflicted::conflict_prefer(f, "tidylog", quiet = TRUE)
+}
+```
+
+```{r}
+#| label: prefer-dplyr-filter
+conflict_prefer("filter", "dplyr")
+```
+
+# Webscraping
+
+In the tutorial, they use SpaceX, but we will use Delta Air Lines to keep it closer to home. On second thought, it looks like they may have blocked my IP address. So we will use the Honeywell data from [here](https://www.kaggle.com/dhirajnimbalkar/topicmodellinghoneywellglassdoorreviews/downloads/topicmodellinghoneywellglassdoorreviews.zip/2). Thanks Kaggle!
+
+```{r}
+#| label: scrape-and-regex-extract-fields
+#| eval: false
+#######################################################################################################
+#######################################################################################################
+##################################LOADING DATA#########################################################----
+
+# USAGE
+# Example
+# The URL to scrape the awesome SpaceX company will be: www.glassdoor.com/Reviews/SpaceX-Reviews-E40371.htm.
+# The URL to scrape Delta will be: https://www.glassdoor.com/Reviews/Delta-Air-Lines-Reviews-E197.htm
+
+# The URL to scrape Honeywell will be: https://www.glassdoor.com/Reviews/Honeywell-Reviews-E28.htm
+
+# Function
+# Pass the company number through the get_reviews function. The company number is a string representing a company's unique ID number. Identified by navigating to a company's Glassdoor reviews web page and reviewing the URL for characters between "Reviews-" and ".htm" (usually starts with an "E" and followed by digits).
+
+# Create data frame of: Date, Summary, Rating, Title, Pros, Cons, Helpful
+#df <- get_reviews(companyNum = "E40371")
+###                 df <- get_reviews(companyNum = "E197")
+#df <- get_reviews(companyNum = "E28")
+# This will scrape the following variables:
+# 
+# Date - of when review was posted
+# Summary - e.g., "Great People"
+# Rating - star rating between 1.0 and 5.0
+# Title - e.g., "Current Employee - Manager in Hawthorne, CA"
+# Pros - upsides of the workplace
+# Cons - downsides of the workplace
+# Helpful - count marked as being helpful, if any
+# (and other info related to the source link)
+
+#### REGEX ####
+# Package
+library(stringr)    # pattern matching functions used for the regex extraction below
+
+```
+
+# Load Data
+
+We will load it manually
+
+```{r}
+#| label: load-data-manually
+library(readr)       # fast, friendly reading of delimited files (read_csv, etc.)
+# df <- read_csv("C:/UGA IOMP Class/UGA IOMP 2023/00_Data/glassdoortest1.csv")
+df <- read.csv("https://github.com/RobStilson/Employee-Datasets/raw/refs/heads/main/Honeywell%20Glassdoor%20Dataset/glassdoortest1.csv")
+
+```
+
+## Column names
+
+Let's get our column names.
+
+```{r}
+#| label: print-column-names-cat
+cat(colnames(df), sep = ",\n")
+```
+
+```{r}
+#| label: print-column-names
+colnames(df)
+```
+
+## Add an ID
+
+Change X1 to ID
+
+```{r}
+#| label: rename-id-column
+df <- df %>%
+    rename(id = "X")
+```
+
+## Pull the Pro comments
+
+#We will just look at the Pros for now.
+
+#Notice we are creating a new df called comments_df so that we don't touch the original df. This is helpful because we will be slicing, dicing, scattering, etc. to the df in order to split out the text in various ways.
+
+```{r}
+#| label: create-comments-df
+#' <!--####################################################################################################### -->
+#' <!--####################################################################################################### -->
+#' <!--####################################################################################################### -->
+#' <!--####################################################################################################### -->
+#' <!--####################################################################################################### -->
+#' <!--#####################BRUTE FORCE TOPIC CLASSIFICATION USING REGEX###################################### -->
+
+comments_df <- df %>%
+    select(c(id, pros)) %>%
+    filter(!is.na(pros)) %>%
+    rename('comments' = 'pros')
+
+```
+
+## Clean the comments
+
+```{r}
+#| label: remove-replacement-character
+comments_df <- comments_df %>%
+  as_tibble() %>%
+  mutate(comments = str_replace_all(comments, "\uFFFD", "")) #This may have fixed our problem, it may have not...be careful
+
+#From: https://stackoverflow.com/questions/42626243/r-remove-unicode-replacement-character-from-a-string
+
+#This code is searching for unknown characters (ex. like 'e' in Cafe with its weird symbol) that it can't interpret and removes them. 
+```
+
+# Convert everything to lowercase for simplicity.
+
+```{r}
+#| label: Converting to lowercase-comments
+#Converting to lower case
+
+comments_df <- comments_df %>%
+    mutate(comments = tolower(comments))
+
+```
+
+# line breaks.
+
+```{r}
+#| label: removing-line-breaks
+
+#From: https://stackoverflow.com/questions/21781014/remove-all-line-breaks-enter-symbols-from-the-string-using-r
+
+comments_df$comments <- gsub("[\r\n]", "", comments_df$comments)
+
+comments_df <- comments_df %>%
+    select(id, comments) %>%
+    na.omit()
+
+```
+# Topic Creation: Create 20 comment categories for 'Pro' column (use same categories for 'Cons')
+
+```{r}
+#First, let's create multiple sub-categories around 'benefits':
+
+benefit_patterns <- c(
+  benefits_healthcare =
+    regex(
+      "\\b(?:insur\\w*|medic\\w*|health\\s*-?\\s*care|prescrip\\w*|deduct\\w*)\\b",
+      ignore_case = TRUE
+    ),
+
+  benefits_pto =
+    regex(
+      "\\b(?:vacation\\w*|holiday\\w*|pto|paid\\s+time\\s+off)\\b",
+      ignore_case = TRUE
+    ),
+
+  benefits_pension =
+    regex(
+      "\\b(?:pension\\w*)\\b",
+      ignore_case = TRUE
+    ),
+
+  benefits_worklife =
+    regex(
+      "\\b(?:work\\s*-?\\s*life|balance\\w*|flexib\\w*)\\b",
+      ignore_case = TRUE
+    ),
+
+  benefits_stock =
+    regex(
+      "\\b(?:stock\\w*|equity|shares?|rsus?|restricted\\s+stock)\\b",
+      ignore_case = TRUE
+    ),
+
+  benefits_401k =
+    regex(
+      "\\b(?:401\\s*\\(?k\\)?|401-k|contribut\\w*)\\b",
+      ignore_case = TRUE
+    )
+)
+
+```
+
+```{r}
+#Next, let's apply every pattern to the 'comments' column:
+
+comments_df <- comments_df %>%
+  mutate(
+    across(
+      .cols = everything(),
+      .fns = identity
+    )
+  )
+
+for (category in names(benefit_patterns)) {
+  comments_df[[category]] <- str_detect(
+    coalesce(comments_df$comments, ""),
+    benefit_patterns[[category]]
+  )
+}
+
+
+```
+```{r}
+# Let's now create another 14 categories that touch on multiple topics:
+
+workplace_patterns <- c(
+  compensation =
+    "\\b(?:pay|paid|paying|paycheck\\w*|payroll|salar(?:y|ies)|wage\\w*|bonus(?:es)?)\\b",
+
+  teamwork =
+    "\\b(?:team\\s*-?\\s*work|teammate\\w*|team\\s+member\\w*)\\b",
+
+  training_learning =
+    "\\b(?:learn\\w*|train\\w*|learning\\s+opportunit(?:y|ies)|training\\s+opportunit(?:y|ies))\\b",
+
+  company_growth =
+    "\\b(?:grow\\w*|projected\\s+growth|business\\s+growth|company\\s+growth)\\b",
+
+  culture_work_environment =
+    "\\b(?:clean\\w*|safe(?:ty)?|facilit(?:y|ies)|cultur\\w*|work\\s*-?\\s*environment|environment\\w*)\\b",
+
+  colleagues =
+    "\\b(?:smart|people|friendl\\w*|supportiv\\w*|colleague\\w*|coworker\\w*|co-worker\\w*)\\b",
+
+  career_growth =
+    "\\b(?:career\\s+growth|career\\s+development|advance\\w*|promotion\\w*|promot(?:e|ed|ing))\\b",
+
+  recognition =
+    "\\b(?:recognition|recogniz(?:e|ed|es|ing)|acknowledg\\w*|appreciat\\w*)\\b",
+
+  job_security =
+    "\\b(?:job\\s+security|stabilit\\w*|stable)\\b",
+
+  technology_innovation =
+    "\\b(?:innovat\\w*|tech\\w*|technolog\\w*)\\b",
+
+  professional =
+    "\\b(?:profession\\w*)\\b",
+
+  remote =
+    "\\b(?:remote|remotely|work\\s+from\\s+home|working\\s+from\\s+home|wfh|telework\\w*|telecommut\\w*)\\b",
+
+  overtime =
+    "\\b(?:overtime|over-time|extra\\s+hours?)\\b",
+
+  autonomy =
+    "\\b(?:autonom\\w*|independen(?:t|ce)|self-directed|self\\s+directed)\\b"
+)
+
+```
+
+```{r}
+for (category in names(workplace_patterns)) {
+  comments_df[[category]] <- str_detect(
+    coalesce(comments_df$comments, ""),
+    regex(
+      workplace_patterns[[category]],
+      ignore_case = TRUE
+    )
+  )
+}
+```
+
+### Part 2: Categorizing Cons Comments 
+
+```{r}
+
+bad_comments_df <- df %>%
+    select(c(id, cons)) %>%
+    filter(!is.na(cons)) %>%
+    rename('comments' = 'cons')
+```
+```{r}
+#| label: removing-replacement-character
+bad_comments_df <- bad_comments_df %>%
+  as_tibble() %>%
+  mutate(comments = str_replace_all(comments, "\uFFFD", "")) #This may have fixed our problem, it may have not...be careful
+
+#From: https://stackoverflow.com/questions/42626243/r-remove-unicode-replacement-character-from-a-string
+
+#This code is searching for unknown characters (ex. like 'e' in Café) that it can't interpret and removes them. 
+```
+```{r}
+#| label: lowercase-comments
+#Converting to lower case
+bad_comments_df <- bad_comments_df %>%
+    mutate(comments = tolower(comments))
+```
+```{r}
+#| label: remove-line-breaks
+#Remove all line breaks
+
+#From: https://stackoverflow.com/questions/21781014/remove-all-line-breaks-enter-symbols-from-the-string-using-r
+
+bad_comments_df$comments <- gsub("[\r\n]", "", bad_comments_df$comments)
+
+bad_comments_df <- bad_comments_df %>%
+    select(id, comments) %>%
+    na.omit()
+```
+
+```{r}
+#Next, let's apply the 'benefits' pattern to the 'comments' column within bad_comments_df:
+
+bad_comments_df <- bad_comments_df %>%
+  mutate(
+    across(
+      .cols = everything(),
+      .fns = identity
+    )
+  )
+
+for (category in names(benefit_patterns)) {
+  bad_comments_df[[category]] <- str_detect(
+    coalesce(bad_comments_df$comments, ""),
+    benefit_patterns[[category]]
+  )
+}
+
+```
+
+```{r}
+#Let's apply the 'workplace_patterns' to our 'bad_comments_df':
+for (category in names(workplace_patterns)) {
+  bad_comments_df[[category]] <- str_detect(
+    coalesce(bad_comments_df$comments, ""),
+    regex(
+      workplace_patterns[[category]],
+      ignore_case = TRUE
+    )
+  )
+}
+```
+
+# Write report to Excel
+
+```{r}
+library(openxlsx)
+library(lubridate)
+
+# Report information
+INTRO <- c(
+  "Company Name",
+  "Data Source: Glassdoor",
+  "Data As Of: Q2 2026",
+  "Prepared on: 7/18/2026",
+  "Prepared by: Clifton Rains"
+)
+
+# Create workbook
+wb <- createWorkbook()
+
+# Create styles
+intro_style <- createStyle(
+  fontColour = "#000080",
+  textDecoration = "bold"
+)
+
+header_style <- createStyle(
+  textDecoration = "bold"
+)
+
+# Function for adding a report worksheet
+add_report_sheet <- function(wb, sheet_name, data) {
+
+  addWorksheet(
+    wb,
+    sheetName = sheet_name
+  )
+
+  # Write introductory information
+  writeData(
+    wb,
+    sheet = sheet_name,
+    x = INTRO,
+    startRow = 1,
+    startCol = 1,
+    colNames = FALSE
+  )
+
+  # Style information
+  addStyle(
+    wb,
+    sheet = sheet_name,
+    style = intro_style,
+    rows = seq_along(INTRO),
+    cols = 1,
+    gridExpand = TRUE,
+    stack = TRUE
+  )
+
+  # Write dataframe beginning on row 8
+  writeData(
+    wb,
+    sheet = sheet_name,
+    x = data,
+    startRow = 8,
+    startCol = 1,
+    rowNames = FALSE,
+    colNames = TRUE,
+    withFilter = TRUE
+  )
+
+  # Style dataframe column headings
+  addStyle(
+    wb,
+    sheet = sheet_name,
+    style = header_style,
+    rows = 8,
+    cols = seq_len(ncol(data)),
+    gridExpand = TRUE,
+    stack = TRUE
+  )
+
+  # Freeze the dataframe heading row
+  freezePane(
+    wb,
+    sheet = sheet_name,
+    firstActiveRow = 9
+  )
+
+  # Automatically size columns
+  setColWidths(
+    wb,
+    sheet = sheet_name,
+    cols = seq_len(ncol(data)),
+    widths = "auto"
+  )
+
+  return(wb)
+}
+
+# Add first dataframe
+wb <- add_report_sheet(
+  wb = wb,
+  sheet_name = "Pros Comment Report",
+  data = comments_df
+)
+
+# Add second dataframe
+wb <- add_report_sheet(
+  wb = wb,
+  sheet_name = "Cons Comment Report",
+  data = bad_comments_df
+)
+
+# Confirm that both worksheets were added
+print(names(wb))
+
+# Set output folder and filename
+output_folder <- paste0(
+  "C:/Users/19716/OneDrive/Desktop/",
+  "UGA_IO Psych Courses/Adv Analytics/Session4"
+)
+
+output_file <- file.path(
+  output_folder,
+  paste0(
+    "HW4_",
+    format(Sys.Date(), "%B_%Y"),
+    ".xlsx"
+  )
+)
+
+# Save after both worksheets have been added
+saveWorkbook(
+  wb,
+  file = output_file,
+  overwrite = TRUE
+)
+
+# Confirm the workbook was successfully created
+print(output_file)
+print(file.exists(output_file))
+print(getSheetNames(output_file))
+
+```
+```
+
