@@ -1,0 +1,723 @@
+---
+title: "Homework #3"
+author: "Clifton Rains"
+format: docx
+editor: visual
+---
+
+```{r}
+#| label: load-packages-main
+#| eval: false
+#| include: false
+
+# Primary package loading block. Set eval: true to run this on first use.
+# Note: Several packages below (DMwR2, dataxray, Amelia) may require
+# separate installation steps or are no longer on CRAN. The manual
+# install function below is the safer fallback for most environments.
+tryCatch(
+  require(pacman),
+  finally = utils:::install.packages(pkgs = "pacman", repos = "http://cran.r-project.org")
+)
+
+pacman::p_load(
+  digest, readxl, readr, dplyr, tidyr, ggplot2, knitr, MASS,
+  RCurl, DT, modelr, broom, purrr, pROC, data.table, VIM,
+  gridExtra, Metrics, randomForest, e1071, corrplot, DMwR2,
+  rsample, skimr, psych, conflicted, tree, tidymodels, janitor,
+  GGally, tidyquant, doParallel, Boruta, correlationfunnel,
+  naniar, plotly, themis, questionr, tidylog, lubridate, corrr, vip
+)
+
+```
+
+```{r}
+#| label: load-libraries
+#| include: false
+
+suppressPackageStartupMessages({
+  library(conflicted)
+  library(readxl)
+  library(readr)
+  library(MASS)
+  library(dplyr)
+  library(tidyr)
+  library(broom)
+  library(ggplot2)
+  library(knitr)
+  library(DT)
+  library(modelr)
+  library(purrr)
+  library(pROC)
+  library(gridExtra)
+  library(randomForest)
+  library(e1071)
+  library(corrplot)
+  library(rsample)
+  library(skimr)
+  library(psych)
+  library(tidymodels)
+  library(janitor)
+  library(GGally)
+  library(tidyquant)
+  library(doParallel)
+  library(Boruta)
+  library(correlationfunnel)
+  library(naniar)
+  library(plotly)
+  library(themis)
+  library(questionr)
+  library(lubridate)
+  library(corrr)
+  library(vip)
+  library(VIM)
+  library(PerformanceAnalytics)
+  library(tidylog, warn.conflicts = FALSE)
+})
+
+for (f in getNamespaceExports("tidylog")) {
+  conflicted::conflict_prefer(f, "tidylog", quiet = TRUE)
+}
+
+conflict_prefer("tune", "tune")
+```
+
+```{r}
+#| label: conflict-prefer
+
+conflict_prefer("select",     "dplyr")
+conflict_prefer("tune",       "tune")
+conflict_prefer("chisq.test", "stats")
+conflict_prefer("filter",     "dplyr")
+conflict_prefer("fit",        "parsnip")
+conflict_prefer("rmse",       "yardstick")
+conflict_prefer("map",        "purrr")
+conflict_prefer("vi",         "vip")
+conflict_prefer("skewness",   "PerformanceAnalytics")
+```
+
+```{r}
+#| label: helper-functions
+
+# From Matt Dancho DS4B 201 — ggpairs wrapper with optional color grouping
+plot_ggpairs <- function(data, color = NULL, density_alpha = 0.5) {
+
+  color_expr <- enquo(color)
+
+  if (rlang::quo_is_null(color_expr)) {
+    g <- data %>% ggpairs(lower = "blank")
+  } else {
+    color_name <- quo_name(color_expr)
+    g <- data %>%
+      ggpairs(
+        mapping = aes(color = .data[[color_name]]),
+        lower   = "blank",
+        legend  = 1,
+        diag    = list(continuous = wrap("densityDiag", alpha = density_alpha))
+      ) +
+      theme(legend.position = "bottom")
+  }
+  return(g)
+}
+
+# From Matt Dancho DS4B 201 — faceted histogram of all variables
+plot_hist_facet <- function(data, fct_reorder = FALSE, fct_rev = FALSE,
+                            bins = 10, fill = palette_light()[[3]],
+                            color = "white", ncol = 5, scale = "free") {
+
+  # pivot_longer replaces the deprecated gather() call from the original
+  data_factored <- data %>%
+    mutate(across(where(is.character), as.factor)) %>%
+    mutate(across(where(is.factor),   as.numeric)) %>%
+    pivot_longer(everything(), names_to = "key", values_to = "value")
+
+  if (fct_reorder) {
+    data_factored <- data_factored %>%
+      mutate(key = as.character(key) %>% as.factor())
+  }
+
+  if (fct_rev) {
+    data_factored <- data_factored %>% mutate(key = fct_rev(key))
+  }
+
+  g <- data_factored %>%
+    ggplot(aes(x = value, group = key)) +
+    geom_histogram(bins = bins, fill = fill, color = color) +
+    facet_wrap(~ key, ncol = ncol, scale = scale) +
+    theme_tq()
+
+  return(g)
+}
+```
+
+C:\Users\\19716\OneDrive\Desktop\UGA\_IO Psych Courses\Adv Analytics\Session3
+
+Bring in the data. This is the IBM HR data with 1470 observations we used before.
+
+```{r}
+#| label: load-data
+
+# ── EDIT THIS PATH ────────────────────────────────────────────────────────────
+data_path <- "C:/Users/19716/OneDrive/Desktop/UGA_IO Psych Courses/Adv Analytics/Session3/WA_Fn-UseC_-HR-Employee-Attrition.xlsx"
+# ─────────────────────────────────────────────────────────────────────────────
+
+df <- read_excel(data_path)
+colnames(df)
+str(df)
+
+# Convert all character columns to factors
+# mutate(across(where(is.character), as.factor)) is the modern replacement
+# for as.data.frame(unclass(df)) which works but is harder to read
+df <- df %>%
+  mutate(across(where(is.character), as.factor))
+
+# Explicitly call out the level needed for attrition so that "Yes" is the reference
+df <- df %>%
+    mutate(Attrition = relevel(factor(Attrition), ref = "Yes"))
+
+str(df)
+```
+
+```{r}
+#| label: add-id
+
+df <- df %>%
+  mutate(id = row_number()) %>%
+  select(id, everything())
+```
+
+```{r}
+#| label: clean-names
+
+# clean_names() from {janitor} converts all column names to snake_case,
+# removes special characters, and ensures unique names.
+# This must run before any column-name references downstream.
+df <- df %>%
+  clean_names()
+
+cat(colnames(df), sep = ",\n")
+```
+
+```{r}
+## Check for duplicated rows:
+
+#| label: check-duplicates-total
+
+sum(is.na(duplicated(df))) #No duplicates
+
+#Check for missing (NA) values and range of values using summary():
+summary(df)
+#No NA values
+
+```
+
+```{r}
+# Drop columns that are redundant and/or won't help us predict attrition:
+# drop employee_number, employee_count, over18, standard_hours, 
+df <- df %>% select(-c(employee_number, employee_count, over18, standard_hours))
+
+```
+
+```{r}
+#### Section 2: Data Visualization #####
+
+#Explore attrition by some Descriptive features:
+
+df %>%
+  select(attrition, 
+         age, 
+         gender, 
+         marital_status, 
+         num_companies_worked, 
+         distance_from_home) %>%
+  plot_ggpairs(attrition)
+
+
+# Distribution of Attrition (count & percent): 
+#attrition_summary <- 
+df %>% count(attrition) %>% mutate(percent = n / sum(n))
+# Yes = 237, No = 1233; An unbalanced outcome.
+
+```
+
+```{r}
+# Examine variables to ensure certain ones are properly ordered Factors:
+unique(df$business_travel) # Need to re-order this factor:
+
+df <- df %>% mutate(business_travel = factor(business_travel,
+                                 levels = c("Non-Travel",
+                                            "Travel_Rarely",
+                                            "Travel_Frequently")))
+```
+
+```{r}
+### Train/Test split on our data:
+#| label: data-split
+
+set.seed(2020)
+data_split <- initial_split(df, prop = 0.75)
+train_data <- training(data_split)
+test_data  <- testing(data_split)
+
+```
+
+```{r}
+# check to ensure proportion of `attrition` has roughly the same proportion in the `train_data` and `test_data` as it did in the original `df`:
+#| label: tabyl-train
+
+tabyl(train_data$attrition) %>%
+    adorn_totals("row") %>%
+    adorn_pct_formatting() # 16.2% = Yes
+
+#| label: tabyl-test
+
+tabyl(test_data$attrition) %>%
+    adorn_totals("row") %>%
+    adorn_pct_formatting() # 15.8% = Yes
+
+```
+
+```{r}
+# Let's see if we can get an even more precise representation using 'strata':
+
+################ using Stratified Random Sampling to get proper representation
+set.seed(2020)
+data_split <- initial_split(df, prop = 0.75, strata = "attrition")
+train_data <- training(data_split)
+test_data  <- testing(data_split)
+
+tabyl(train_data$attrition) %>%
+    adorn_totals("row") %>%
+    adorn_pct_formatting()
+tabyl(test_data$attrition) %>%
+    adorn_totals("row") %>%
+    adorn_pct_formatting()
+
+#Overall, a slightly better representation of our dataset
+```
+
+```{r}
+##### Step 3: Create Cross-Validation Folds on Training Data
+#| label: cv-folds
+###################### Generally we use v = 3, 5 or 10; v = how many pieces to cut the training data into. With v= 10, we train on 90%, test on 10%.  
+set.seed(2020)
+cv_folds <- vfold_cv(train_data, v = 10, strata = "attrition")
+
+```
+
+```{r}
+## Step 4: Create recipe and roles, and Data Preprocessing with Recipes:
+#| label: recipe-basic
+
+recipe_obj <- recipe(attrition ~ ., data = train_data)
+
+summary(recipe_obj)
+
+```
+
+Notice how `ID` and `EmployeeNumber` is listed with the role of `predictor` instead of `ID`.
+
+We will now change that.
+
+```{r}
+#| label: recipe-update-role
+
+recipe_obj <- recipe(attrition ~ ., data = train_data) %>%
+  update_role(id, new_role = "ID")
+
+summary(recipe_obj)
+
+```
+
+```{r}
+# #| label: correlation-funnel-data
+
+##  We are running this to determine which variables are most correlated with 'Attrition':
+
+conflicts_prefer(correlationfunnel::correlate)
+
+hr_data_tbl <- train_data %>% drop_na()
+
+hr_corr_tbl <- hr_data_tbl %>%
+  select(
+    -id
+  ) %>%
+  binarize(n_bins = 5, thresh_infreq = 0.01, name_infreq = "OTHER", one_hot = TRUE) %>%
+  correlate(attrition__Yes)
+
+#| label: correlation-funnel-plot
+
+hr_corr_tbl %>%
+  plot_correlation_funnel() 
+# %>% ggplotly()
+
+```
+
+```{r}
+## Address Skewness in predictor variables
+#| label: skewness
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Variables we will convert to factors via step_mutate().
+# After step_mutate() runs in the recipe, these are no longer numeric.
+# They must be excluded from skewed_feature_names before being passed to
+# step_YeoJohnson(), or the transformation will fail at prep() time.
+# ─────────────────────────────────────────────────────────────────────────────
+vars_to_factorize <- c("job_level", "stock_option_level")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Bounded Likert-scale ordinals. These use a 1–4 or 1–5 response scale and
+# are symmetric enough that Yeo-Johnson adds little practical value.
+# We leave them as numeric in the recipe.
+# ─────────────────────────────────────────────────────────────────────────────
+ordinal_likert_vars <- c(
+  "education",
+  "environment_satisfaction",
+  "job_involvement",
+  "job_satisfaction",
+  "performance_rating",
+  "relationship_satisfaction",
+  "work_life_balance"
+)
+
+# Combine all variables to exclude from the skewness check
+exclude_from_skew <- c(
+  "attrition",           # outcome variable — not a predictor
+  "employee_number",     # ID column
+  vars_to_factorize,
+  ordinal_likert_vars
+)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Compute Pearson skewness for all remaining numeric columns in the
+# training set. A value of 0 = perfect symmetry; |skewness| > 1 = substantial
+# skewness warranting a power transformation.
+#
+# We implement the skewness formula directly in base R to avoid an additional
+# package dependency. The formula is:
+#   skewness = [ (1/n) * sum((x - mean)^3) ] / sd(x)^3
+# ─────────────────────────────────────────────────────────────────────────────
+skewness_df <- train_data %>%
+  select(where(is.numeric)) %>%
+  select(-any_of(exclude_from_skew)) %>%
+  summarise(
+    across(
+      .cols = everything(),
+      .fns  = ~ {
+        x <- .x[!is.na(.x)]
+        n <- length(x)
+        m <- mean(x)
+        s <- sd(x)
+        # Guard against constant columns (s = 0) or tiny samples
+        if (s == 0 || n < 3) NA_real_ else (sum((x - m)^3) / n) / s^3
+      }
+    )
+  ) %>%
+  pivot_longer(
+    cols      = everything(),
+    names_to  = "variable",
+    values_to = "skewness"
+  ) %>%
+  arrange(desc(abs(skewness)))
+
+# Print the full table
+print(skewness_df, n = Inf)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Retain variables with |skewness| > 1 as candidates for Yeo-Johnson.
+# You may adjust this threshold based on your data and model type.
+# ─────────────────────────────────────────────────────────────────────────────
+skewed_feature_names <- skewness_df %>%
+  filter(!is.na(skewness), abs(skewness) > 1) %>%
+  pull(variable)
+
+cat("\nVariables flagged for Yeo-Johnson (|skewness| > 1):\n")
+print(skewed_feature_names)
+
+```
+
+```{r}
+### Receipe #1 - Regression-Based Models
+
+#| label: reg-recipe
+
+reg_recipe <- recipe(attrition ~ ., data = train_data) %>%
+  update_role(new_role = "ID") %>%
+  step_zv(all_predictors()) %>%
+  step_nzv(all_predictors()) %>%
+  step_mutate(
+    job_level          = factor(job_level,          levels = 1:5),
+    stock_option_level = factor(stock_option_level, levels = 0:3)
+  ) %>%
+  step_novel(all_nominal_predictors()) %>%
+  step_other(
+    all_nominal_predictors(),
+    threshold = 0.05,    # Any level < 5% of training data → "Other"
+    other     = "other_rare"  # The label assigned to collapsed levels. We could also call this "collapsed" or something else as long as it isn't an existing category.
+  ) %>%
+  step_YeoJohnson(all_of(skewed_feature_names)) %>%
+  step_dummy(all_nominal_predictors(), one_hot = FALSE) %>%
+  step_zv(all_predictors()) %>%
+  step_normalize(all_numeric_predictors())
+  
+```
+
+```{r}
+#| label: imbalance-recipes
+
+# ─────────────────────────────────────────────────────────────────────────────
+# REGRESSION RECIPE + SMOTE
+#
+# step_smote() is appended as the final step. By this point in the pipeline,
+# step_dummy() and step_normalize() have already run, so all predictors are
+# numeric. SMOTE can safely compute Euclidean distances and interpolate.
+#
+# Note: We pipe onto reg_recipe (not re-specifying it from scratch). The
+# resulting object, reg_recipe_smote, includes all steps from reg_recipe
+# plus the appended step_smote.
+# ─────────────────────────────────────────────────────────────────────────────
+reg_recipe_smote <- reg_recipe %>%
+  step_smote(
+    attrition,          # The outcome variable whose class distribution to balance
+    over_ratio = 0.5,   # Grow minority class to 50% of majority class size
+    seed       = 42     # Seed for the k-NN search inside SMOTE (reproducibility)
+  )
+
+```
+
+# 7. Inspecting Recipes: `prep()` and `bake()`
+
+```{r}
+## 
+#| label: prep-bake
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Estimate (fit) the regression recipe on the training set.
+# ─────────────────────────────────────────────────────────────────────────────
+reg_prepped <- prep(reg_recipe, training = train_data)
+
+# Print a summary of what each step learned
+print(reg_prepped)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Apply the fitted recipe to produce preprocessed datasets.
+# ─────────────────────────────────────────────────────────────────────────────
+train_processed <- bake(reg_prepped, new_data = NULL)       # preprocessed training set
+test_processed  <- bake(reg_prepped, new_data = test_data)  # preprocessed test set
+
+# ─────────────────────────────────────────────────────────────────────────────
+# How many columns did preprocessing add or remove?
+# ─────────────────────────────────────────────────────────────────────────────
+cat("Original columns:     ", ncol(train_data),      "\n")
+cat("Preprocessed columns: ", ncol(train_processed), "\n")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Are all predictors now numeric? (Dummy encoding worked correctly)
+# ─────────────────────────────────────────────────────────────────────────────
+train_processed %>%
+  select(-attrition) %>%
+  summarise(across(everything(), class)) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "col_type") %>%
+  count(col_type)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Verify normalization: column means should be ≈ 0, SDs should be ≈ 1.
+# The table below shows the 10 columns with the largest deviation from 0.
+# ─────────────────────────────────────────────────────────────────────────────
+train_processed %>%
+  select(where(is.numeric)) %>%
+  summarise(
+    across(
+      everything(),
+      list(mean = mean, sd = sd),
+      .names = "{.col}__{.fn}"
+    )
+  ) %>%
+  pivot_longer(everything()) %>%
+  separate(name, into = c("variable", "stat"), sep = "__") %>%
+  pivot_wider(names_from = stat, values_from = value) %>%
+  arrange(desc(abs(mean))) %>%
+  head(10)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Now inspect the SMOTE variant to confirm the training set was expanded.
+# ─────────────────────────────────────────────────────────────────────────────
+smote_prepped  <- prep(reg_recipe_smote, training = train_data)
+train_smoted   <- bake(smote_prepped, new_data = NULL)
+
+cat("\nTraining rows before SMOTE:", nrow(train_data),   "\n")
+cat("Training rows after SMOTE: ", nrow(train_smoted), "\n")
+
+cat("\nClass distribution after SMOTE:\n")
+train_smoted %>%
+  count(attrition) %>%
+  mutate(proportion = round(n / sum(n), 3)) %>%
+  print()
+```
+
+#Step 8: Model Specifications
+
+```{r}
+#| label: model-specs
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ELASTIC NET
+#
+# Combines L1 (Lasso) and L2 (Ridge) regularization penalties.
+#   penalty: overall regularization strength (lambda); larger = more shrinkage
+#   mixture: mixing coefficient (alpha); 0 = pure Ridge, 1 = pure Lasso
+#
+# These are the two primary hyperparameters to tune in practice.
+# Elastic net is scale-dependent: the penalty treats large-scale and small-
+# scale features differently unless the data is normalized first.
+# ─────────────────────────────────────────────────────────────────────────────
+#Step 8: Model Specifications
+
+elastic_net_spec <- logistic_reg(
+  penalty = tune(),
+  mixture = tune()
+) %>%
+  set_engine("glmnet") %>%
+  set_mode("classification")
+
+```
+
+# Step 9: Building workflows
+
+```{r}
+#| label: workflows
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ELASTIC NET: same regression recipe with SMOTE
+# ─────────────────────────────────────────────────────────────────────────────
+elastic_net_wf <- workflow() %>%
+  add_recipe(reg_recipe_smote) %>%
+  add_model(elastic_net_spec)
+
+```
+
+# Cross Validation Setup
+
+```{r}
+#| label: cv-setup
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5-fold stratified cross-validation.
+# v = 5 is a common choice: fast enough for a tutorial, stable enough to
+# provide reliable performance estimates.
+# ─────────────────────────────────────────────────────────────────────────────
+cv_folds <- vfold_cv(
+  train_data,
+  v      = 5,
+  strata = attrition
+)
+
+cv_folds
+
+```
+
+```{r}
+## Train Hyperparameters:
+
+# This section is training multiple versions of our ElasticNet model. 
+
+#| label: train-hyperparameters
+
+elastic_net_grid <- grid_regular(
+  penalty(range = c(-4, 0)),
+  mixture(range = c(0, 1)),
+  levels = c(
+    penalty = 20,
+    mixture = 6
+  )
+)
+
+class_metrics <- yardstick::metric_set(
+  yardstick::roc_auc,
+  yardstick::pr_auc,
+  yardstick::accuracy,
+  yardstick::sens,
+  yardstick::spec
+)
+
+set.seed(2020)
+elastic_net_tune_results <- tune_grid(
+  elastic_net_wf,
+  resamples = cv_folds,
+  grid = elastic_net_grid,
+  metrics = class_metrics,
+  control = control_grid(save_pred = TRUE)
+)
+
+collect_metrics(elastic_net_tune_results)
+
+```
+
+## Choose the best model using 'select_best()':
+
+```{r}
+# Here we are assigning best Hyperparameters (our final tuned ElasticNet model):
+
+# using 'pr_auc', not accuracy, because 
+best_elastic_net <- select_best(
+  elastic_net_tune_results,
+  metric = "pr_auc"
+)
+
+best_elastic_net
+
+# Finalize our workflow; using 'finalize_workflow() (vice finalize_model()) here b/c our tuned ElasticNet model was stored inside a tidy workflow with the recipe: 
+final_elastic_net_wf <- finalize_workflow(
+  elastic_net_wf,
+  best_elastic_net
+)
+
+```
+
+```{r}
+# Evaluate on Train/Test Split:
+
+## data_split is the Train/Test data we created earlier.
+
+set.seed(2020)
+elastic_net_last_fit <- last_fit(
+  final_elastic_net_wf,
+  split = data_split,
+  metrics = class_metrics
+)
+
+collect_metrics(elastic_net_last_fit)
+```
+
+```{r}
+# Create Confusion Matrix:
+
+elastic_net_test_predictions <- collect_predictions(elastic_net_last_fit)
+
+conf_mat(
+  elastic_net_test_predictions,
+  truth = attrition,
+  estimate = .pred_class
+)
+
+
+```
+
+```{r}
+# Running the model on our final dataset:
+
+final_elastic_net_fit <- final_elastic_net_wf %>%
+  fit(data = df)
+
+final_elastic_net_fit
+
+```
+
+```{r}
+# Get variable importance
+
+final_elastic_net_fit %>%
+  extract_fit_parsnip() %>%
+  tidy() %>%
+  filter(term != "(Intercept)", estimate != 0) %>%
+  arrange(desc(abs(estimate)))
+```
