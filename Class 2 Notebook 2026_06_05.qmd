@@ -1,0 +1,2255 @@
+---
+title: "Class 2 — HR Analytics and Introduction to Tidymodels"
+subtitle: "From Base R to Tidymodels: A People Analytics Walkthrough"
+author: "People Analytics | University of Georgia IOMP"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 4
+    toc-location: left
+    toc-title: "Contents"
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    number-sections: true
+    theme: flatly
+    self-contained: true
+    df-print: paged
+    fig-width: 9
+    fig-height: 5
+execute:
+  echo: true
+  warning: false
+  message: false
+  cache: false
+editor: source
+---
+
+```{r}
+#| label: clear-workspace
+#| include: false
+
+# Clear the Global Environment before starting.
+# This prevents objects from a previous session from interfering.
+# If you want to keep your current environment, set eval: false on this chunk.
+rm(list = ls())
+options(stringsAsFactors = FALSE)
+```
+
+```{r}
+#| label: set-seed-opts
+#| include: false
+
+knitr::opts_chunk$set(cache.extra = knitr::rand_seed)
+```
+
+# Overview {.unnumbered}
+
+In this class we will:
+
+- Conduct a complete Exploratory Data Analysis (EDA) walkthrough of HR data across four real-world HR datasets
+- Run chi-square and t-tests to test differences between groups
+- Interpret effect sizes using the `report` and `easystats` packages
+- Understand omitted variable bias through a pay equity example
+- Run a linear regression in both base R and `tidymodels` — and see why they produce identical results
+- Be introduced to the core `tidymodels` packages: `parsnip`, `workflows`, `rsample`, and `yardstick`
+- Run a logistic regression in both base R and `tidymodels`
+- Work through cross-validation and bootstrapping using the `rsample` package
+
+> **A note on the Base R → Tidymodels transition.** Throughout this document you will see the same model fit two ways: once using base R functions (`lm()`, `glm()`, `predict()`) and once using `tidymodels`. They produce identical results. The reason to learn both is that base R gives you intuition for what is happening mathematically; tidymodels gives you a consistent, composable framework that scales from a single regression to a full machine learning pipeline without rewriting your code.
+
+Data and analysis structure adapted from Dragana Pavlovich's [Human Resources Analytics in R](https://draganapavlovich.com/2018/09/22/human-resources-analytics-in-r/).
+
+---
+
+# Setup
+
+## Package installation and loading
+
+```{r}
+#| label: load-packages
+
+# pacman checks whether each package is installed; if not, it installs it first.
+# This replaces a long series of individual install.packages() calls.
+tryCatch(
+  require(pacman),
+  finally = utils:::install.packages(pkgs = "pacman", repos = "http://cran.r-project.org")
+)
+
+pacman::p_load(
+  # ── Data I/O ────────────────────────────────────────────────────────────────
+  readxl,        # read Excel files
+  readr,         # read CSV files
+  curl,          # HTTP client (needed for reading remote CSVs)
+  # ── Data wrangling ──────────────────────────────────────────────────────────
+  dplyr,         # grammar of data manipulation
+  tidyr,         # tidy messy data; pivot_longer, pivot_wider
+  purrr,         # functional programming tools (map, map_dbl, etc.)
+  janitor,       # clean_names, tabyl, adorn_*
+  # ── Visualization ───────────────────────────────────────────────────────────
+  ggplot2,       # grammar of graphics
+  DT,            # interactive DataTables in HTML
+  # ── Statistical modeling (base R helpers) ───────────────────────────────────
+  broom,         # tidy() — converts model output into data frames
+  modelr,        # add_predictions(), add_residuals() helpers
+  pROC,          # ROC curve utilities
+  # ── Effect sizes and reporting ───────────────────────────────────────────────
+  easystats,     # umbrella package for effect sizes and model reporting
+  report,        # report() — plain-language model summaries
+  # ── Tidymodels framework ────────────────────────────────────────────────────
+  tidymodels,    # installs and loads: rsample, parsnip, recipes, workflows,
+                 #   tune, yardstick, dials, broom
+  tidyposterior, # Bayesian comparison of resampled models
+  modeldata,     # datasets used in tidymodels examples (incl. attrition)
+  # ── Conflict management and logging ─────────────────────────────────────────
+  conflicted,    # forces you to be explicit when two packages export the same name
+  tidylog        # prints what each dplyr verb did to your data (load LAST)
+)
+```
+
+```{r}
+#| label: load-libraries
+#| include: false
+
+# Load packages explicitly so their descriptions appear in the knitted output.
+# tidylog must be loaded after dplyr and tidyr so it can intercept their calls.
+suppressPackageStartupMessages({
+  library(readxl); library(readr); library(curl)
+  library(dplyr); library(tidyr); library(purrr); library(janitor)
+  library(ggplot2); library(DT)
+  library(broom); library(modelr); library(pROC)
+  library(easystats); library(report)
+  library(tidymodels); library(rsample); library(parsnip)
+  library(recipes); library(workflows); library(tune)
+  library(yardstick); library(dials); library(tidyposterior)
+  library(modeldata)
+  library(conflicted)
+  library(tidylog, warn.conflicts = FALSE)
+})
+
+# Register tidylog overrides so its verbose output applies to all dplyr verbs
+for (f in getNamespaceExports("tidylog")) {
+  conflicted::conflict_prefer(f, "tidylog", quiet = TRUE)
+}
+```
+
+## Fallback: manual package installation {.unnumbered}
+
+If `pacman` fails, use the function below instead.
+
+```{r}
+#| label: manual-install-function
+#| eval: false
+
+# install_load_packages() installs any missing packages then loads all of them.
+# Useful in corporate or locked-down R environments.
+install_load_packages <- function(packages) {
+  installed <- rownames(installed.packages())
+  missing   <- setdiff(packages, installed)
+  if (length(missing) > 0) install.packages(missing, dependencies = TRUE)
+  suppressPackageStartupMessages(
+    invisible(lapply(packages, require, character.only = TRUE))
+  )
+}
+
+install_load_packages(c(
+  "readxl", "readr", "curl", "dplyr", "tidyr", "purrr", "janitor",
+  "ggplot2", "DT", "broom", "modelr", "pROC", "easystats", "report",
+  "tidymodels", "rsample", "parsnip", "recipes", "workflows",
+  "tune", "yardstick", "dials", "tidyposterior", "modeldata",
+  "conflicted", "tidylog"
+))
+
+for (f in getNamespaceExports("tidylog")) {
+  conflicted::conflict_prefer(f, "tidylog", quiet = TRUE)
+}
+```
+
+## Conflict resolution
+
+When two packages export a function with the same name, `conflicted` forces you to be explicit rather than silently using whichever was loaded last.
+
+```{r}
+#| label: conflict-prefer
+
+conflict_prefer("rmse",       "yardstick")
+conflict_prefer("chisq.test", "stats")
+conflict_prefer("filter",     "dplyr")
+conflict_prefer("select",     "dplyr")
+```
+
+## Helper functions
+
+These two functions are adapted from [Alison Hill's tidymodels tutorial](https://education.rstudio.com/blog/2020/02/conf20-intro-ml/). They wrap the `workflow()` + `fit()` and `last_fit()` pattern into a single, readable call.
+
+> **Transition note:** In modern tidymodels (post-2021) you rarely need these helpers — the `workflow()` API is clean enough to use directly. They are kept here for compatibility with the course exercises and because seeing them helps you understand what a workflow is doing under the hood.
+
+```{r}
+#| label: helper-functions
+
+# fit_data: fit a workflow to a full dataset using a formula and parsnip spec
+fit_data <- function(formula, model, data, ...) {
+  wf <- workflows::workflow() |>
+    workflows::add_formula(formula) |>
+    workflows::add_model(model)
+  fit(wf, data, ...)
+}
+
+# fit_split: fit a workflow and evaluate on a held-out split (last_fit pattern)
+fit_split <- function(formula, model, split, ...) {
+  wf <- workflows::workflow() |>
+    workflows::add_model(model) |>
+    workflows::add_formula(
+      formula,
+      blueprint = hardhat::default_formula_blueprint(
+        indicators = FALSE, allow_novel_levels = TRUE
+      )
+    )
+  tune::last_fit(wf, split, ...)
+}
+```
+
+---
+
+# Part 1 — Identifying the Best Recruiting Source
+
+## Background
+
+Human Resources Analytics (also called People Analytics, Workforce Analytics, or Talent Analytics) is a data-driven approach to managing people at work. Applications include reducing workplace accidents, improving diversity and fairness, and identifying drivers of employee attrition.
+
+Most analyses in HR analytics follow three steps:
+
+1. Identify the groups to compare
+2. Calculate summary statistics about those groups
+3. Plot or test the differences between those groups
+
+We begin with a synthetic IBM dataset on recruiting. The original post and data are from [Dragana Pavlovich](https://github.com/Dragana236/Data_analysis/blob/master/Human_resource_analytics.Rmd).
+
+## Load the recruitment data
+
+```{r}
+#| label: load-recruitment
+
+recruitment <- read_csv(
+  "https://raw.githubusercontent.com/Dragana236/Data_analysis/master/recruitment_data.csv"
+)
+
+glimpse(recruitment)
+```
+
+## Explore the data
+
+It is very important to know where our best hires coming from. In this part we will try to discover which recruiting channel produces the best hires. However, before even start we need to get acquainted with our data. Our data frame is stored within ‘recruitment’ variable and first ten observations are shown below.
+
+In every analysis it is recommended to explore all variables. We will start exploring with `summary()` function. Output of the function is given below and it seems like the distributions for numeric variables are normal and there are no outliers.
+
+`summary()` gives us a quick look at distributions and any obvious outliers. It works well for numeric columns but is less informative for character columns.
+
+```{r}
+#| label: recruitment-summary
+
+summary(recruitment)
+```
+
+For character columns, use `count()` (tidyverse) or `table()` (base R) to see frequency distributions. Notice the difference in output format.
+
+```{r}
+#| label: recruitment-count-base
+
+# Base R: table() returns a named integer vector — not a tibble
+table(recruitment$recruiting_source)
+```
+
+`tabyl()` from `{janitor}` is superior to `table()` for reporting because it returns a data frame (which can be piped into `adorn_*` formatting functions) and includes percentages automatically.
+
+```{r}
+#| label: recruitment-tabyl
+
+# janitor: tabyl() returns a tibble — pipeable and report-friendly
+tabyl(recruitment$recruiting_source)
+```
+
+Can we clean that up a bit?
+
+Yes! Start [here](https://garthtarr.github.io/meatR/janitor.html) with a nice vignette and get to know the `adorn` functions
+
+```{r}
+#| label: recruitment-tabyl-adorn
+
+# adorn_pct_formatting() cleans up the percentage column for display
+recruitment |>
+  tabyl(recruiting_source) |>
+  adorn_pct_formatting(digits = 0, affix_sign = TRUE)
+```
+
+## Quality of hire metrics
+
+"Best recruiting source" requires defining quality. Three metrics are available: sales quota attainment, attrition rate, and performance rating.
+
+```{r}
+#| label: recruitment-variable-names
+
+names(recruitment)
+```
+
+### Sales quota attainment
+
+`sales_quota_pct` measures how much a salesperson sold relative to their quota. A value of 0.75 means they hit 75% of their target.
+
+```{r}
+#| label: recruitment-avg-sales
+
+avg_sales <- recruitment |>
+  group_by(recruiting_source) |>
+  summarise(avg_sales_quota_pct = round(mean(sales_quota_pct, na.rm = TRUE), 2)) |>
+  arrange(desc(avg_sales_quota_pct))
+
+avg_sales
+```
+
+```{r}
+#| label: recruitment-avg-sales-plot
+
+# Always visualize differences rather than relying on tables alone.
+# A bar chart makes group comparisons immediately obvious.
+ggplot(avg_sales, aes(x = recruiting_source, y = avg_sales_quota_pct)) +
+  geom_col(fill = "#2a9d8f") +
+  theme_minimal() +
+  labs(
+    title = "Average Sales Quota Attainment by Recruiting Source",
+    x = "Recruiting Source", y = "Avg Sales Quota %"
+  )
+```
+
+### Attrition rate
+
+Attrition rate = (employees who left) / (total headcount). Since `attrition` is coded as 0/1, `mean()` gives the rate directly.
+
+```{r}
+#| label: recruitment-avg-attrition
+
+avg_attrition <- recruitment |>
+  group_by(recruiting_source) |>
+  summarise(attrition_rate = round(mean(attrition), 2)) |>
+  arrange(desc(attrition_rate))
+
+avg_attrition
+```
+
+```{r}
+#| label: recruitment-avg-attrition-plot
+
+ggplot(avg_attrition, aes(x = recruiting_source, y = attrition_rate)) +
+  geom_col(fill = "#e63946") +
+  theme_minimal() +
+  labs(
+    title = "Average Attrition Rate by Recruiting Source",
+    x = "Recruiting Source", y = "Attrition Rate"
+  )
+```
+
+### Performance rating
+
+Finally let’s consider the last hire metric – ‘performance_rating’. We are interested in what hiring source produces hires with best performance ratings. From our output we can see that best sources are ‘Applied Online’ and ‘Campus’. Also, notice that mean value of performance rating is pretty low – only 2.93 out of 5.
+
+```{r}
+#| label: recruitment-avg-performance
+
+avg_performance <- recruitment |>
+  group_by(recruiting_source) |>
+  summarise(avg_performance = round(mean(performance_rating), 2)) |>
+  arrange(desc(avg_performance))
+
+avg_performance
+```
+
+**Takeaway:** Across all three metrics, employees hired via online applications tend to perform best. However, we have not yet tested whether these differences are statistically significant — that comes next.
+
+---
+
+# Part 2 — What Is Driving Low Employee Engagement?
+
+## What is Driving Low Employee Engagement?
+Now, we’ll look into potential reasons that one department’s engagement scores are lower than the rest. ‘Gallup’ – a performance-management consulting and research company defines engaged employees as those who are really into job, enthusiastic about and committed to their work and workplace. The idea is that employees who are more engaged are also more productive and stay with the organization longer. There is some evidence to support this relationship, but since there isn’t a single accepted definition of employees engagement, the connection between employees engagement and business outcomes is still debated. Engagement is usually measured with a survey, but behavioral data can be used as well. In this part, we will work with another dataset – ‘survey_data.csv’. Each employee has a single engagement score based on their responses in the survey. 5 is the most engaged and 1 is the least engaged.
+
+## Load the survey data
+
+```{r}
+#| label: load-survey
+
+survey <- read_csv(
+  "https://raw.githubusercontent.com/Dragana236/Data_analysis/master/survey_data.csv"
+)
+
+glimpse(survey)
+```
+
+## Explore engagement by department
+
+Again, we will use `count()` function on the ‘department’ variable to check how many values each distinct level has. We see that the most employees are in engineering department. Take a close look at this variable, because the groups we are comparing are the different departments.
+
+**Note:** Always know your counts!!! This helps with context and can also tip you off that you may have left data out, only got a part of the data, etc. Ask me about the time I lost Poland... 
+
+```{r}
+#| label: survey-count-dept
+
+# count() is the tidyverse equivalent of table() — returns a tibble
+survey |> count(department)
+```
+
+Let’s now see what department has the lowest engagement. We see that this department is ‘Sales’.
+
+```{r}
+#| label: survey-avg-engagement
+
+survey |>
+  group_by(department) |>
+  summarise(avg_engagement = round(mean(engagement), 2)) |>
+  arrange(desc(avg_engagement))
+```
+
+The Sales department has the lowest average engagement. Now we investigate why.
+
+## Create the disengaged variable
+
+Next, we want to investigate and see what might be the cause of low engagement. For that purpose let’s create two groups – one with engaged and one with disengaged employees. The ones that have scores of 1 or 2 we will refer as disengaged, and ones with other scores as engaged. To create the ‘disengaged’ variable, we can use `mutate()` and `ifelse()` function. For more information on how `ifelse()` function works check out this [post](https://draganapavlovich.com/2018/09/07/categorical-variables/).
+
+Employees with engagement scores of 1 or 2 are classified as disengaged. `mutate()` with `if_else()` adds this binary column cleanly.
+
+```{r}
+#| label: survey-create-disengaged
+
+# if_else() is the tidyverse version of ifelse() — stricter type checking
+survey_disengaged <- survey |>
+  mutate(disengaged = if_else(engagement <= 2, 1, 0))
+
+DT::datatable(survey_disengaged, class = "stripe row-border")
+```
+
+## Summary statistics by department
+
+Let’s now calculate the percentage of employees that are disengaged, the average salary, and the average vacation days taken within each department. We see that ‘Sales’ department has the highest percentage of disengaged people and the lowest number of taken vacation days.
+
+Adding `n = n()` to your `summarise()` call is important for context — 2 out of 4 disengaged is less alarming than 500 out of 1,000.
+
+```{r}
+#| label: survey-summary
+
+survey_summary <- survey_disengaged |>
+  group_by(department) |>
+  summarise(
+    pct_disengaged    = round(mean(disengaged), 2),
+    avg_salary        = round(mean(salary), 0),
+    avg_vacation_days = round(mean(vacation_days_taken), 2),
+    n                 = n()   # always include a count for context
+  ) |>
+  ungroup()  # always pair group_by() with ungroup() when summarising
+
+survey_summary
+```
+
+## Visualize across all three metrics
+
+Next, we can visually represent all these variables on one graphic. To get the most out of visualization, we have to use tidy dataset. Tidy form of our dataset would have two categorical and one numerical variable and graphic that is ideal for representing relationship between categorical variables is stacked or side-by-side bar chart.
+
+```{r}
+#| label: survey-summary-plot
+
+survey_summary <- survey_disengaged %>% 
+  group_by(department) %>% 
+  summarise(pct_disengaged = mean(disengaged),
+            avg_salary = mean(salary),
+            avg_vacation_days = mean(vacation_days_taken)) %>%
+  ungroup()
+
+survey_summary
+
+survey_gathered <- survey_summary %>% 
+  gather(key = "measure", value = "value",
+         pct_disengaged, avg_salary, avg_vacation_days)
+survey_gathered
+
+ggplot(survey_gathered, aes(measure, value, fill = department)) +
+  geom_col(position = "dodge")
+
+```
+
+Three side-by-side bar charts are shown below. Side-by-side bar charts are better option than stacked ones because we can easier compare the difference between departments by checking the heights of the bars. We put measure on the x-axis, value on the y-axis, and department as the fill aesthetic. What pops up is that last two bar charts are very tiny compared to first. Therefore we have to fix it.
+
+Using faceting is a good option if we want different axes. In our case the y-axes extended to fit ‘avg_salary’, which was in the thousands. That meant that we couldn’t see the bars for the other two variables we were also trying to study. Faceting allows each variable plot to have its own y-axis.
+
+By setting the ‘scales’ argument to ‘free’ we allowed the axes to vary by measure.
+
+When a single faceted chart has very different y-axis scales (e.g., salary in thousands vs. a proportion in [0,1]), use `scales = "free"` to allow each panel its own axis.
+
+```{r}
+#| label: survey-summary-plot-facet-wrap
+
+# pivot_longer() replaces the deprecated gather() function.
+# It converts multiple value columns into two columns: name and value.
+survey_long <- survey_summary |>
+  pivot_longer(
+    cols      = c(pct_disengaged, avg_salary, avg_vacation_days),
+    names_to  = "measure",
+    values_to = "value"
+  )
+
+ggplot(survey_long, aes(x = measure, y = value, fill = department)) +
+  geom_col(position = "dodge") +
+  facet_wrap(~ measure, scales = "free") +
+  theme_minimal() +
+  labs(
+    title = "Engagement, Salary, and Vacation Days by Department",
+    x = NULL, y = "Value", fill = "Department"
+  )
+```
+
+**Observation:** Sales has the highest disengagement rate AND the fewest vacation days taken. Both differences are visible but we have not yet tested them.
+
+---
+
+# Part 3 — Testing Differences Between Groups
+
+We’ve seen some evidence that the ‘Sales’ department has a higher proportion of disengaged employees than the rest of the company, but we aren’t yet certain if that difference is significant. To support that difference is statistically significant we have to use statistical test. To test differences between categorical variables we can use *chi-squared test*. This and p-test are used to determine how likely it is that the two samples are from different populations altogether. That likelihood is called the p-value. When the p-value is less than a pre-determined level such as 0.05, we can reasonably claim that these groups are not from same population, and that there is statistically significant difference. Besides t- and chi-squared tests, there are many statistical tests available, and the correct one to use depends on the data we are testing. If we had continuous data we would use t-test.
+
+Since we are testing whether percentage of disengaged people is ‘Sales’ department is statistically different from other departments we should convert ‘department’ variable into categorical variable with two levels – ‘Sales’ and ‘Other’.
+
+## Background: when to use which test
+
+| Outcome variable | Use |
+|---|---|
+| Categorical (binary or multi-level) | Chi-square test |
+| Continuous (comparing two group means) | t-test |
+| Continuous (modeling with covariates) | Linear regression |
+| Binary (0/1) outcome | Logistic regression |
+
+## Prepare the Sales vs. Other grouping
+
+```{r}
+#| label: survey-create-sales-var
+
+survey_sales <- survey |>
+  mutate(
+    in_sales   = if_else(department == "Sales", "Sales", "Other"),
+    disengaged = if_else(engagement <= 2, 1, 0)
+  )
+
+head(survey_sales)
+```
+
+Finally, we can use the chi-squared statistical test to test the hypothesis that the ‘Sales’ department has the same proportion of disengaged employees as the rest of the company.
+
+## Chi-square test: Is Sales disengagement rate different?
+
+```{r}
+#| label: chisq-test-stats
+
+# stats::chisq.test is the standard base R version
+chisq.test(survey_sales$in_sales, survey_sales$disengaged)
+```
+
+```{r}
+#| label: chisq-test-janitor
+
+# janitor::chisq.test produces the same result — confirmed below
+janitor::chisq.test(survey_sales$in_sales, survey_sales$disengaged)
+```
+
+The p-value is below 0.05, so we conclude that Sales has a significantly higher proportion of disengaged employees than other departments.
+
+### Effect size: What does statistically significant actually mean?
+
+Statistical significance tells you the result is unlikely due to chance. It does not tell you how large or important the difference is. For chi-square tests, **Cramér's V** is the standard effect size:
+
+- ≤ 0.2 = weak association
+- 0.2–0.6 = moderate association
+- > 0.6 = strong association
+
+The `report` package from `{easystats}` computes this automatically and writes a plain-language summary.
+
+```{r}
+#| label: chisq-effect-size-report
+
+chisq.test(survey_sales$in_sales, survey_sales$disengaged) |>
+  report()
+```
+
+```{r}
+#| label: chisq-report-df
+
+# as.data.frame() converts the report to a tidy tibble for further analysis
+chisq.test(survey_sales$in_sales, survey_sales$disengaged) |>
+  report() |>
+  as.data.frame()
+```
+
+## t-test: Do Sales employees take fewer vacation days?
+
+Since vacation days is a **continuous** variable, we use a t-test rather than chi-square.
+
+```{r}
+#| label: t-test-vacation
+
+# The formula syntax: continuous_variable ~ grouping_variable
+t.test(vacation_days_taken ~ in_sales, data = survey_sales)
+```
+
+```{r}
+#| label: t-test-vacation-report
+
+# Cohen's d is the effect size for t-tests:
+# d ≈ 0.2 = small, d ≈ 0.5 = medium, d ≈ 0.8 = large
+t.test(vacation_days_taken ~ in_sales, data = survey_sales) |>
+  report()
+```
+
+```{r}
+#| label: t-test-vacation-df
+
+t.test(vacation_days_taken ~ in_sales, data = survey_sales) |>
+  report() |>
+  as.data.frame()
+```
+
+**Business translation:** Sales employees take significantly fewer vacation days than their peers in other departments (d = 0.51, a medium effect size — meaningful in a business context).
+
+---
+
+# Part 4 — Are New Hires Getting Paid Too Much?
+
+When a company has a hard time filling a certain position, one option is to increase the offered salary to make the job more attractive. If the company does not increase the salary of current employees at the same rate that the market rate for new hires increases, the current employees will be paid less than the new hires. This is true even in jobs where the additional experience with the company should make the current employees more valuable. Further, this can cause employee turnover and dissatisfaction. Solution to this problem is doing routine checks of both, current employee and new hire salaries. Although this kind of analysis is usually done by compensation professionals, who are trained to understand nuances of market rates and job classifications we will also try to find out whether new hires are getting paid more than current employees. File that we want to analyze is ‘fair_pay.csv’. We are especially interested in three variables: ‘salary’, ‘new_hire’ and ‘job_level’.
+
+## Load pay data
+
+```{r}
+#| label: load-pay
+
+pay <- read_csv(
+  "https://raw.githubusercontent.com/Dragana236/Data_analysis/master/fair_pay.csv"
+)
+
+glimpse(pay)
+```
+
+The first thing we need to do is to find the average salary of both, new hires and non-new hires. Output below shows that new hires are being paid more.
+
+## Average salary by new hire status
+
+```{r}
+#| label: pay-avg-salary
+
+pay |>
+  group_by(new_hire) |>
+  summarise(avg_salary = mean(salary))
+```
+
+New hires earn more on average. Is this difference statistically significant?
+
+```{r}
+#| label: pay-t-test
+
+t.test(salary ~ new_hire, data = pay) |>
+  tidy()  # tidy() from {broom} returns a data frame instead of console output
+```
+
+```{r}
+#| label: pay-t-test-report
+
+t.test(salary ~ new_hire, data = pay) |>
+  report()
+```
+
+Notice, the results are statistically significant, but the effect size is small.
+
+Awesome!!!...so what would I say to a business executive about this?
+
+"We conducted an analysis to compare the average salaries of new hires versus those who have been with the company for a longer time. On average, new hires earn about $2,650 more per year than their more tenured colleagues. While this difference is statistically significant, meaning it’s unlikely to have occurred by chance, the actual size of the difference is quite small.
+
+In practical terms, this means that although there is a measurable difference in salaries between new hires and non-new hires, the impact on the overall salary structure is minimal. It’s important to note that while the difference exists, it is not large enough to have a major effect on our compensation strategy."
+
+The difference is significant (p = 0.019) but the effect size is **small**. Before reporting this to leadership, we need to check for omitted variable bias.
+
+## Omitted variable bias: Job level as a confounder
+
+We’ve seen how to test whether the difference between two groups is significant. A key assumption when comparing two groups is that the groups are the same except for the variable we are testing. Any conclusion we might want to draw from comparing two groups would by useless if there is some difference between the groups (say age when comparing two groups of people). When a missing variable is correlated with the dependent variable – the variable we’re comparing the groups on – and with the way the groups are divided, we are dealing with omitted variable bias. Missing variable is also known as a confounding variable. One variable we didn’t consider when investigated whether a new hires are paid more is job level variable. Different job levels tend to have different pay levels, so if the mix of job levels for new hires is different than the mix of job levels for current employees, we could be dealing with omitted variable bias.
+
+One way to check whether two groups are similar in composition is to graph them. To check whether the job level composition is the same for new hires as it is for current employees, we will use a bar chart.
+
+If new hires and current employees have different job level distributions, the raw salary difference may simply reflect that — not actual pay inequity.
+
+```{r}
+#| label: pay-job-level-stacked
+
+pay |>
+  ggplot(aes(x = new_hire, fill = job_level)) +
+  geom_bar(position = "fill") +
+  theme_minimal() +
+  labs(
+    title = "Job Level Distribution by Hire Status",
+    subtitle = "New hires have a different job level mix than current employees",
+    x = "New Hire", y = "Proportion", fill = "Job Level"
+  )
+```
+
+```{r}
+#| label: pay-grouped
+
+pay_grouped <- pay |>
+  group_by(new_hire, job_level) |>
+  summarise(avg_salary = mean(salary), .groups = "drop")
+
+pay_grouped
+```
+
+```{r}
+#| label: pay-grouped-plot
+
+# Faceting by job level reveals that within each level, salaries are nearly equal.
+# The overall gap was driven by the different job level mix — classic OVB.
+pay_grouped |>
+  ggplot(aes(x = new_hire, y = avg_salary)) +
+  geom_col(fill = "#457b9d") +
+  facet_wrap(~ job_level) +
+  theme_minimal() +
+  labs(
+    title = "Average Salary by Hire Status, Faceted by Job Level",
+    subtitle = "Within each job level, the salary gap nearly disappears",
+    x = "New Hire", y = "Average Salary ($)"
+  )
+```
+
+```{r}
+#| label: pay-hourly-test
+
+# Test the one remaining potential gap: hourly employees
+pay_hourly <- pay |> filter(job_level == "Hourly")
+
+t.test(salary ~ new_hire, data = pay_hourly) |>
+  report()
+```
+
+Not significant (p > 0.05). When job level is accounted for, new hires are paid about the same as current employees.
+
+---
+
+# Part 5 — Linear Regression
+
+We’ve seen that the difference in salary between new hires and current employees disappears when another variable was taken into account. Looking at one variable alone is usually not enough to be confident that a meaningful difference exists. It would help if there was a way to test the significance of the difference between 2 groups while taking more other factors – such as omitted variables – into account.
+
+Linear regression is another tool that can be used to test differences between groups, but that can also account for other factors. Linear regression can also be used in forecasting, optimization problems, and measuring the impact of one variable on another. For now,  we will focus on using regression to test the difference between groups. A linear regression will find an equation for the line that best fit each set of data. Conceptually, the best fit is the line that is closer to the points than any other line. In this case, the best fitting line will be the mean salary for each group.
+
+We will start by using a simple linear regression to test the original idea that new hires earn more than current employees, without taking any other factors into account. To build a linear model, we will use the `lm()` function. The variable we’re comparing goes to the left of the tilde, and the grouping variable goes on the right.
+
+## Why regression instead of t-tests?
+
+The t-test can compare two groups. Regression can:
+
+1. Compare groups while **controlling for other variables** (omitted variable bias fix)
+2. Quantify the relationship between continuous predictors and outcomes
+3. Make **predictions** for new observations
+
+## Simple linear regression (base R)
+
+```{r}
+#| label: lm-simple
+
+model_simple <- lm(salary ~ new_hire, data = pay)
+```
+
+```{r}
+#| label: lm-simple-summary
+
+model_simple |> summary()
+```
+
+::: callout-tip
+## Base R → Tidymodels: `summary()` vs `tidy()`
+
+`summary()` prints results to the console in a format designed for human reading, not for further analysis. `tidy()` from `{broom}` converts the same information into a **data frame** — making it pipeable, filterable, and joinable.
+:::
+
+```{r}
+#| label: lm-simple-tidy
+
+# tidy() returns a tibble: one row per coefficient
+model_simple |> tidy()
+```
+Can we use `report` on our linear regression?
+
+```{r}
+#| label: lm-simple-report
+
+model_simple |> 
+    report()
+```
+
+Yes we can!
+
+**Interpretation:** R² = 0.004 — hiring status explains only 0.4% of salary variation. Other factors are clearly more important.
+
+Okay, how do we write this up?
+
+Interpretation:
+We fitted a linear regression model to predict salary based on whether an employee is a new hire or not. The results are:
+
+R-squared (R²): 0.00387, indicating the model explains only about 0.387% of the variance in salary. This is a very weak relationship.
+Adjusted R-squared: 0.00319, similar to R², adjusted for the number of predictors.
+F-statistic: 5.70, with a p-value of 0.017, indicating the overall model is statistically significant.
+Intercept: $73,424.60 (the average salary for non-new hires), with a 95% confidence interval of [$72,292.31, $74,556.90], highly significant (t = 127.20, p < .001).
+Effect of new hire (Yes): The coefficient for new hires is $2,649.67, meaning new hires earn this amount more on average than non-new hires, with a 95% confidence interval of [$473.58, $4,825.77], statistically significant (t = 2.39, p = 0.017).
+Standardized beta: 0.14, indicating a small effect size.
+
+Explanation for a Business Executive:
+"We conducted a statistical analysis to understand the impact of hiring status on salary. Our model shows that new hires earn about $2,650 more than long-term employees. This difference is statistically significant, meaning it's unlikely to be due to random chance.
+
+However, the model explains less than 0.4% of the variation in salaries, indicating that hiring status alone does not account for much of the difference in salaries within our organization. Other factors are likely more important in determining salary levels.
+
+In summary, while we see a small, significant increase in salaries for new hires, this factor alone doesn't explain much of the overall salary differences we observe. This insight can guide our compensation strategy, ensuring we look at a broader range of factors when setting salaries."
+
+## Accounting for a new variable - Multiple linear regression: controlling for job level (base R)
+
+To get a significant result that takes the additional information into account, we can simply add the additional variable directly into the regression. In this case we want to take into account ‘job_level’ variable.
+
+We’ll use multiple regression to test the difference in pay between new hires and current employees, while accounting for the fact that the job level mix is not the same in two groups. The syntax is almost identical to simple linear regression, except that we use the plus sign more, to add additional variables, in our case ‘job_level’.
+
+```{r}
+#| label: lm-multiple
+
+model_multiple <- lm(salary ~ new_hire + job_level, data = pay)
+model_multiple |> 
+    summary()
+```
+
+The output includes two more rows compared to one from simple regression. To see more information, we use `summary()` on our model. One advantage of using this output of model is that `summary()` function adds significant stars next to the p-values. If the p-value has at least one star next to it (which is not true in this case) the result is significant at 0.05 level.
+
+```{r}
+#| label: lm-multiple-tidy
+
+model_multiple |> 
+    tidy()
+```
+
+```{r}
+#| label: lm-multiple-report
+
+model_multiple |> 
+    report()
+```
+
+**Interpretation:** R² jumps to 0.78 — job level explains the vast majority of salary variation. The new hire coefficient is no longer significant (p = 0.136). This is the regression confirmation of what we saw in the faceted bar chart above.
+
+Great! How would we write that up?
+
+
+Interpretation:
+We fitted a linear regression model to predict salary based on new hire status and job level. The results are:
+
+R-squared (R²): 0.78, indicating the model explains 78% of the variance in salary, which is substantial.
+Adjusted R-squared: 0.78, confirming the high explanatory power of the model.
+F-statistic: 1711.74, with a p-value < .001, indicating the overall model is statistically significant.
+Intercept: $64,049.34 (the average salary for non-new hires at the hourly job level), with a 95% confidence interval of [$63,444.50, $64,654.18], highly significant (t = 207.72, p < .001).
+Within this model:
+
+Effect of new hire (Yes): $782.74 higher on average than non-new hires, but not statistically significant (p = 0.136).
+Effect of job level (Manager): $54,918.85 higher on average than hourly employees, highly significant (t = 60.00, p < .001), with a large standardized effect size (Std. beta = 2.90).
+Effect of job level (Salaried): $26,865.63 higher on average than hourly employees, highly significant (t = 47.37, p < .001), with a large standardized effect size (Std. beta = 1.42).
+
+Explanation for a Business Executive:
+"We conducted an analysis to understand how new hire status and job level impact salaries. Our model reveals that these factors explain a significant portion of the variation in salaries within our organization.
+
+Key findings include:
+
+Job Level Impact: Managers earn about $54,919 more than hourly employees, and salaried employees earn about $26,866 more than hourly employees. These differences are highly significant and indicate that job level is a major determinant of salary.
+New Hire Status: New hires earn about $783 more than non-new hires, but this difference is not statistically significant, suggesting that being a new hire does not have a meaningful impact on salary when job level is considered.
+In summary, job level is the most important factor in determining salary differences, far outweighing the impact of new hire status. This insight can help us ensure that our compensation strategy is aligned with job responsibilities and levels, rather than just the hiring status of employees."
+
+---
+
+# Part 6 — Introduction to Tidymodels
+
+## Why tidymodels?
+
+When this course was first taught, different machine learning packages in R used completely different interfaces:
+
+- `glm()` for logistic regression
+- `randomForest()` for random forests
+- `svm()` from `{e1071}` for SVMs
+- `train()` from `{caret}` for cross-validated tuning
+
+Every package had different:
+- argument names for the same concept
+- output formats
+- predict() behavior
+- ways to specify training vs. test data
+
+`tidymodels` was built by the same team behind `caret` to solve this. It provides **one consistent interface** for all models, with each package in the ecosystem handling one specific task.
+
+| Package | What it does |
+|---|---|
+| `rsample` | Splitting and resampling data |
+| `parsnip` | Unified interface to model specifications |
+| `recipes` | Preprocessing and feature engineering |
+| `workflows` | Bundles recipe + model into one object |
+| `tune` | Hyperparameter optimization |
+| `yardstick` | Performance metrics (RMSE, AUC, etc.) |
+| `broom` | Converts model output to tidy data frames |
+
+## The parsnip interface
+
+With `parsnip`, specifying a model always follows the same three-step pattern:
+
+```r
+# Step 1: Pick the type of model
+# Step 2: Set the computational engine (the underlying R package)
+# Step 3: Set the mode (regression or classification) — only needed if ambiguous
+```
+
+```{r}
+#| label: parsnip-examples
+#| eval: false
+
+# Decision tree for classification via the C5.0 package
+decision_tree() |>
+  set_engine("C5.0") |>
+  set_mode("classification")
+
+# K-nearest neighbors for regression via the kknn package
+nearest_neighbor() |>
+  set_engine("kknn") |>
+  set_mode("regression")
+```
+
+> All available parsnip models are listed at: <https://www.tidymodels.org/find/parsnip/>
+
+```{r}
+#| label: linear-reg-spec-demo
+#| eval: false #Can change to 'true' if you want to run/see???
+
+# linear_reg() is the parsnip equivalent of lm()
+# penalty and mixture are hyperparameters used for regularization (glmnet only)
+linear_reg(
+  mode    = "regression",  # default for linear_reg — can be omitted
+  penalty = NULL,          # L1+L2 regularization amount
+  mixture = NULL           # 0 = Ridge, 1 = Lasso, between = Elastic-net
+)
+```
+
+::: callout-tip
+## What is a hyperparameter?
+
+A **model parameter** is estimated from the training data (e.g., regression coefficients).
+A **hyperparameter** is set by the analyst *before* training and controls how the algorithm learns (e.g., the regularization penalty, the number of trees in a forest).
+Choosing good hyperparameters is called *tuning*, which we cover in later classes.
+:::
+
+## Your Turn 1 — Specify a linear regression model
+
+Write a pipe that creates a `parsnip` model specification for linear regression using `lm()` as the engine. Save it as `lm_spec`.
+
+```{r}
+#| label: your-turn-1
+
+lm_spec <- linear_reg() |>
+  set_engine("lm")
+
+lm_spec
+```
+
+## Fit a model: base tidymodels
+
+```{r}
+#| label: lm-fit-base
+
+# fit() takes the model spec, a formula, and a dataset
+lm_fit <- fit(lm_spec,
+              formula = salary ~ new_hire + job_level,
+              data    = pay)
+
+lm_fit
+```
+
+## Fit using a workflow
+
+The `fit_data()` helper wraps the `workflow()` pattern. A **workflow** bundles a formula (or recipe) together with a model spec so they travel together as one object through the pipeline.
+
+```{r}
+#| label: lm-fit-workflow
+
+lm_fit <- fit_data(
+  salary ~ new_hire + job_level,
+  model = lm_spec,
+  data  = pay
+)
+
+lm_fit
+```
+
+## Your Turn 2 — Verify equivalence with base R
+
+Does `fit_data()` (tidymodels) give the same coefficients as `lm()` (base R)?
+
+```{r}
+#| label: your-turn-2-tidymodels
+
+lm_fit_tidy <- fit_data(
+  salary ~ new_hire + job_level,
+  model = lm_spec,
+  data  = pay
+)
+
+lm_fit_tidy |> tidy()
+```
+
+```{r}
+#| label: your-turn-2-baser  # Same output as in line 1001; but NOT sure exactly what difference is...
+
+model_multiple_verify <- lm(salary ~ new_hire + job_level, data = pay)
+model_multiple_verify |> 
+    tidy()
+```
+
+**Yes — identical coefficients.** The `new_hireYes` coefficient is 782.7 in both outputs.
+
+## predict() in tidymodels
+
+::: callout-tip
+## Base R → Tidymodels: predict()
+
+Base R's `predict()` behaves differently depending on the model class — sometimes it returns a vector, sometimes a matrix, sometimes requires `type = "response"`, and the column naming varies.
+
+Tidymodels' `predict()` always follows three rules:
+
+1. Returns a **tibble** (never a vector or matrix)
+2. Column names are **always predictable** (`.pred`, `.pred_class`, `.pred_Yes`, etc.)
+3. Returns **exactly as many rows** as the input data
+
+This consistency makes it trivial to `bind_cols()` predictions alongside your original data.
+:::
+
+```{r}
+#| label: lm-predict-bind
+
+# bind_cols() aligns the predicted column with the original data row-by-row.
+# This is safe because tidymodels guarantees row order preservation.
+pay |>
+  select(employee_id, salary) |>
+  bind_cols(predict(lm_fit, new_data = pay))
+```
+
+There is also nice feature that allows us to add 95% prediction intervals to the results:
+
+```{r}
+#| label: lm-predict-intervals
+
+# type = "pred_int" adds 95% prediction intervals alongside point predictions
+pay |>
+  select(employee_id, salary) |>
+  bind_cols(predict(lm_fit, new_data = pay)) |>
+  bind_cols(predict(lm_fit, new_data = pay, type = "pred_int"))
+```
+
+## Your Turn 3 — Predict and compute RMSE
+
+Use `predict()` to generate predictions from `lm_fit`, then add the observed salaries as a `truth` column.
+
+```{r}
+#| label: your-turn-3-blank
+#| eval: false
+
+lm_fit <- fit_data(salary ~ new_hire + job_level,
+                   model = lm_spec,
+                   data  = pay)
+
+pay_pred <- ________ |>
+  predict(new_data = ________) |>
+  mutate(truth = ________)
+
+pay_pred
+```
+
+```{r}
+#| label: your-turn-3-answer
+
+lm_fit <- fit_data(salary ~ new_hire + job_level,
+                   model = lm_spec,
+                   data  = pay)
+
+pay_pred <- lm_fit |>
+  predict(new_data = pay) |>
+  mutate(salary_truth = pay$salary)
+
+pay_pred
+```
+
+## Root Mean Squared Error (RMSE)
+
+::: callout-tip
+## The goal of machine learning
+
+Generate accurate predictions for **future, yet-to-be-seen data** — not for data the model was trained on.
+
+RMSE (Root Mean Squared Error) is the standard deviation of prediction errors around zero. Smaller RMSE = more accurate predictions.
+:::
+
+```{r}
+#| label: compute-rmse
+
+# yardstick::rmse() is the tidymodels way — takes a data frame and column names
+rmse(pay_pred, truth = salary_truth, estimate = .pred)
+```
+
+Axiom 1
+The best way to measure a model's performance at predicting new data is to predict new data.
+
+Goal of Machine Learning:
+* construct models that 
+* generate accurate predictions
+* for future, yet-to-be-seen data
+
+Max Kuhn & Kjell Johnston, (http://www.feat.engineering/)
+
+Method 1-The holdout method (see slide)
+
+## The holdout method: train/test split
+
+The key insight of supervised machine learning is that you should **never evaluate a model on the data you trained it on** — the model has already seen that data and will appear more accurate than it truly is.
+
+```{r}
+#| label: pay-split
+
+# initial_split() splits data randomly, preserving the row order within each set
+set.seed(2024)
+pay_split <- initial_split(pay, prop = 0.75)
+pay_split
+```
+
+```{r}
+#| label: pay-train-test
+
+# training() and testing() extract each half of the split
+train_set <- training(pay_split)
+test_set  <- testing(pay_split)
+
+cat("Training rows:", nrow(train_set), "\n")
+cat("Test rows    :", nrow(test_set),  "\n")
+```
+
+## Your Turn 4 — Full train/test pipeline
+
+Split the data, fit on training, evaluate on test.
+
+```{r}
+#| label: your-turn-4-blank
+#| eval: false
+
+set.seed(100)
+pay_split  <- ________
+pay_train  <- ________
+pay_test   <- ________
+
+lm_fit      <- fit_data(salary ~ new_hire + job_level,
+                        model = lm_spec,
+                        data  = ________)
+
+pay_pred  <- ________ |>
+  predict(new_data = ________) |>
+  mutate(salary_truth = ________)
+
+rmse(________, truth = ________, estimate = ________)
+```
+
+```{r}
+#| label: your-turn-4-answer
+
+set.seed(100)
+pay_split <- initial_split(pay)
+pay_train <- training(pay_split)
+pay_test  <- testing(pay_split)
+
+lm_fit_train <- fit_data(salary ~ new_hire + job_level,
+                         model = lm_spec,
+                         data  = pay_train)
+
+pay_pred_test <- lm_fit_train |>
+  predict(new_data = pay_test) |>
+  mutate(salary_truth = pay_test$salary)
+
+rmse(pay_pred_test, truth = salary_truth, estimate = .pred)
+```
+
+```{r}
+#| label: train-rmse-compare
+
+# Compare: how much worse does the model do on test vs train?
+pay_pred_train <- lm_fit_train |>
+  predict(new_data = pay_train) |>
+  mutate(salary_truth = pay_train$salary)
+
+cat("Train RMSE:", rmse(pay_pred_train, truth = salary_truth, estimate = .pred)$.estimate, "\n")
+cat("Test RMSE :", rmse(pay_pred_test,  truth = salary_truth, estimate = .pred)$.estimate, "\n")
+```
+
+---
+
+# Part 7 — Cross-Validation
+
+## Why cross-validation?
+
+With a single holdout split, your performance estimate depends on which rows happened to end up in the test set. If the test set is unusually easy (or hard) to predict, your reported RMSE will be misleadingly optimistic (or pessimistic).
+
+**V-fold cross-validation** solves this by repeating the split V times, using each fold as the test set once. The V performance estimates are averaged for a much more stable result.
+
+```{r}
+#| label: all-workflow
+
+# Build a workflow we can reuse across multiple resampling strategies
+all_wf <- workflow() |>
+  add_formula(salary ~ new_hire + job_level) |>
+  add_model(lm_spec)
+```
+
+```{r}
+#| label: new-split
+
+set.seed(2024)
+new_split <- initial_split(pay)
+```
+
+## last_fit(): fit final model and evaluate
+
+`last_fit()` is a convenience function that fits the model on the full training set and evaluates on the test set in one call.
+
+```{r}
+#| label: last-fit-result
+
+final_lm_res <- last_fit(
+  all_wf,
+  split   = new_split,
+  metrics = metric_set(rmse)
+)
+
+final_lm_res
+```
+
+```{r}
+#| label: last-fit-components
+
+# Extract each piece of the last_fit result
+final_lm_res$.metrics      # performance metrics on the test set
+final_lm_res$.predictions  # actual vs predicted values
+```
+
+```{r}
+#| label: collect-metrics
+
+final_lm_res |> collect_metrics()
+```
+
+```{r}
+#| label: collect-predictions
+
+final_lm_res |> collect_predictions()
+```
+
+Learn more about the `! Resample1: model (predictions): prediction from a rank-deficient fit may be misleading` [here](https://stackoverflow.com/questions/26558631/predict-lm-in-a-loop-warning-prediction-from-a-rank-deficient-fit-may-be-mis/26560328) and [here](https://stackoverflow.com/questions/40774922/how-to-solve-rank-deficient-fit-may-be-misleading-error-on-my-linear-model). I think we are OK in this instance, but I leave it up to you to investigate further.
+
+## Create cross-validation folds
+
+```{r}
+#| label: cv-folds-pay
+
+set.seed(100)
+cv_folds_pay <- vfold_cv(pay_train, v = 10)
+cv_folds_pay
+```
+
+> **Quiz:** If we use 10 folds, what percentage of data is in the training set for each fold?
+> **Answer:** 90% training, 10% validation. With 5 folds it would be 80/20.
+
+Yes, the statement is correct. Here is the explanation.
+
+---
+
+**What cross-validation is doing**
+
+When you call `vfold_cv(data, v = 10)`, it partitions the data into 10 roughly equal-sized groups called folds. Each fold takes a turn as the **validation set** (the data used to evaluate performance), while the remaining 9 folds are combined into the **training set** (the data used to fit the model). This process repeats 10 times — once per fold — so every observation ends up in the validation set exactly once.
+
+The arithmetic follows directly from the fraction of folds held out at any one time:
+
+| V-folds | Held out | Training | Validation |
+|---|---|---|---|
+| 10 | 1 of 10 | 9/10 = 90% | 1/10 = 10% |
+| 5 | 1 of 5 | 4/5 = 80% | 1/5 = 20% |
+| 3 | 1 of 3 | 2/3 ≈ 67% | 1/3 ≈ 33% |
+
+---
+
+**Why it matters**
+
+The choice of V involves a tradeoff:
+
+More folds (e.g., V = 10) means each training set is larger — closer to your full dataset — so the model is fit on nearly all available data. The performance estimates are less biased but more variable, and the process takes longer because you fit more models.
+
+Fewer folds (e.g., V = 5) means smaller training sets and larger validation sets. Each performance estimate is based on more held-out observations so it is more stable within a single fold, but the training sets are meaningfully smaller than your full dataset, which can introduce some downward bias in performance estimates if your model is data-hungry.
+
+The standard recommendation for most applied work is V = 10. It was originally chosen based on empirical studies showing that 10-fold CV provides a good bias-variance tradeoff across a wide range of dataset sizes and model types. V = 5 is common when computation is expensive. The extreme case where V = n (the number of observations) is called **leave-one-out cross-validation (LOOCV)** — computationally expensive but useful with very small datasets.
+
+---
+
+**The piece the quiz answer does not mention**
+
+The `repeats` argument in `vfold_cv()` adds another layer. When you write `vfold_cv(data, v = 10, repeats = 10)`, the entire 10-fold process is run 10 separate times with different random fold assignments each time, giving you 100 total performance estimates instead of 10. The additional repetitions reduce the variance in the final average at the cost of fitting 10× more models. This is why the bootstrap section of the script uses `repeats = 10` for the attrition model — 1,470 observations and a rare event class (16% attrition) means any single fold assignment can produce an unusually lucky or unlucky validation set.
+
+
+## Inspect the folds
+
+```{r}
+#| label: cv-splits-inspect
+
+# Each split element stores the analysis (train) and assessment (validation) indices
+cv_folds_pay$splits[[1]]
+```
+
+```{r}
+#| label: cv-split1-in
+
+# "in_id" = row indices in the analysis (training) set for fold 1
+cv_folds_pay$splits[[1]]$in_id
+```
+
+## fit_resamples(): cross-validate a workflow
+
+```{r}
+#| label: fit-resamples-workflow
+
+# fit_resamples() trains and validates on every fold automatically
+fit_resamples(
+  all_wf,
+  resamples = cv_folds_pay
+) |>
+  collect_metrics()
+```
+
+> **Quiz:** Does cross-validation measure just your model's accuracy, or your entire workflow?
+> **Answer:** Your **entire workflow** — including any preprocessing steps. This is why it is important to put data transformation steps inside a recipe or workflow rather than applying them to the raw data before splitting.
+
+## Your Turn 7 — Compare two workflows
+
+```{r}
+#| label: hire-job-wf
+
+hire_job_wf <- workflow() |>
+  add_formula(salary ~ new_hire + job_level) |>
+  add_model(lm_spec)
+```
+
+```{r}
+#| label: whole-wf
+
+whole_wf <- workflow() |>
+  add_formula(salary ~ .) |>
+  add_model(lm_spec)
+```
+
+```{r}
+#| label: hire-job-cv
+
+hire_job_wf |>
+  fit_resamples(resamples = cv_folds_pay) |>
+  collect_metrics()
+```
+
+```{r}
+#| label: whole-cv
+
+whole_wf |>
+  fit_resamples(resamples = cv_folds_pay) |>
+  collect_metrics()
+```
+
+> **Quiz:** Why must you use the **same data splits** to compare two models?
+> **Answer:** Because if the splits differ, any performance difference could be due to which observations ended up in the test set, not a real difference in model quality. Apples to apples.
+
+---
+
+# Part 8 — Are Performance Ratings Being Given Fairly?
+
+## Load HR and performance data
+
+```{r}
+#| label: load-hr-performance
+
+hr_data <- read_csv(
+  "https://raw.githubusercontent.com/Dragana236/Data_analysis/master/hr_data.csv"
+)
+
+performance_data <- read_csv(
+  "https://raw.githubusercontent.com/Dragana236/Data_analysis/master/performance_data.csv"
+)
+
+head(hr_data)
+head(performance_data)
+```
+To do analytics with any data, we frequently need to merge or join together data from different data sources. In this part of post we will use two datasets: ‘hr_data.csv’ and ‘performance_data.csv’. Merging these two data frames we will have performance rating data and some base HR data in one dataset. Once we have the final data frame, we will be able to see whether the average performance rating is higher for men or women.
+
+## Join the datasets
+
+`left_join()` keeps all rows from the left table and matches rows from the right table where the key (`employee_id`) matches. When no match exists in the right table, it fills with `NA`.
+
+```{r}
+#| label: join-hr-performance
+
+joined_data <- hr_data |>
+  left_join(performance_data, by = "employee_id")
+
+head(joined_data)
+```
+
+## Explore performance ratings by gender
+
+```{r}
+#| label: gender-avg-rating
+
+joined_data |>
+  group_by(gender) |>
+  summarise(avg_rating = round(mean(rating), 2)) |>
+  ungroup()
+```
+
+## Create high_performer indicator
+
+"High performer" = rating of 4 or 5 on a 5-point scale.
+
+```{r}
+#| label: create-high-performer
+
+performance <- joined_data |>
+  mutate(high_performer = if_else(rating >= 4, 1, 0))
+
+performance |>
+  group_by(gender) |>
+  summarise(pct_high_performer = round(mean(high_performer), 3)) |>
+  ungroup()
+```
+
+## Chi-square test: Is the difference significant?
+
+```{r}
+#| label: chisq-gender-performer
+
+chisq.test(performance$gender, performance$high_performer) |>
+  tidy()
+```
+
+Significant at p < 0.05. Males are more likely to be labeled high performers.
+
+```{r}
+#| label: viz-high-performer-fill
+
+performance |>
+  ggplot(aes(x = gender, fill = factor(high_performer))) +
+  geom_bar(position = "fill") +
+  scale_fill_manual(values = c("0" = "#457b9d", "1" = "#e63946"),
+                    labels = c("0" = "Not High Performer", "1" = "High Performer")) +
+  theme_minimal() +
+  labs(
+    title = "Proportion of High Performers by Gender",
+    x = "Gender", y = "Proportion", fill = NULL
+  )
+```
+
+## Check for omitted variable bias: job level
+
+```{r}
+#| label: viz-job-level-gender
+
+performance |>
+  ggplot(aes(x = gender, fill = job_level)) +
+  geom_bar(position = "fill") +
+  theme_minimal() +
+  labs(
+    title = "Job Level Distribution by Gender",
+    subtitle = "Different job level mix could explain the performance rating gap",
+    x = "Gender", y = "Proportion", fill = "Job Level"
+  )
+```
+
+```{r}
+#| label: chisq-job-level-gender
+
+chisq.test(performance$gender, performance$job_level) |>
+  report()
+```
+
+Job level distributions differ significantly by gender (p < 0.001). This is another potential confounder.
+
+```{r}
+#| label: viz-high-performer-facet
+
+# Even within each job level, the gender gap persists
+performance |>
+  ggplot(aes(x = gender, fill = factor(high_performer))) +
+  geom_bar(position = "fill") +
+  facet_wrap(~ job_level) +
+  scale_fill_manual(values = c("0" = "#457b9d", "1" = "#e63946"),
+                    labels = c("0" = "Standard", "1" = "High Performer")) +
+  theme_minimal() +
+  labs(
+    title = "High Performer Rates by Gender, Faceted by Job Level",
+    subtitle = "Gender gap persists even within job levels",
+    x = "Gender", y = "Proportion", fill = NULL
+  )
+```
+
+---
+
+# Part 9 — Logistic Regression
+
+## Why logistic instead of linear regression?
+
+When the outcome variable is binary (0/1), linear regression can predict values outside [0,1] and assumes a constant marginal effect that does not hold near the extremes. **Logistic regression** maps any input to a valid probability between 0 and 1 using the logistic (sigmoid) function.
+
+## Base R logistic regression
+
+```{r}
+#| label: log-regression-base
+
+# glm() with family = "binomial" fits logistic regression in base R
+logistic_multiple <- glm(
+  high_performer ~ gender + job_level,
+  family = "binomial",
+  data   = performance
+)
+
+logistic_multiple |> tidy()
+```
+
+```{r}
+#| label: log-regression-report
+
+logistic_multiple |> report()
+```
+
+**Interpretation:** The positive coefficient on `genderMALE` indicates that male employees are significantly more likely to be labeled high performers, even after accounting for job level differences.
+
+## Tidymodels logistic regression
+
+::: callout-tip
+## Base R → Tidymodels: `glm()` → `logistic_reg()`
+
+The pattern is exactly the same as the transition from `lm()` to `linear_reg()` — pick the model, set the engine, set the mode.
+
+`glm(..., family = "binomial")` → `logistic_reg() |> set_engine("glm")`
+:::
+
+```{r}
+#| label: log-spec
+
+log_spec <- logistic_reg() |>
+  set_engine("glm") |>
+  set_mode("classification")
+
+log_spec
+```
+
+```{r}
+#| label: check-high-performer-class
+
+# parsnip requires the outcome to be a factor for classification models
+class(performance$high_performer)
+```
+
+```{r}
+#| label: mutate-high-performer-factor
+
+# Convert to factor — required for all classification models in tidymodels
+performance <- performance |>
+  mutate(high_performer = as.factor(high_performer))
+
+# Verify the conversion
+performance |> 
+    select(high_performer) |> 
+    str()
+```
+
+```{r}
+#| label: lr-fit-tidymodels
+
+lr_fit <- fit_data(
+  high_performer ~ gender + job_level,
+  model = log_spec,
+  data  = performance
+)
+
+lr_fit |> 
+    tidy()
+```
+
+```{r}
+#| label: verify-lr-equivalence
+
+# Side-by-side comparison — coefficients should match
+cat("Base R glm():\n")
+glm(high_performer ~ gender + job_level,
+    family = "binomial", data = performance) |>
+  tidy() |> print()
+
+cat("\nTidymodels:\n")
+lr_fit |> 
+    tidy() |> 
+    print()
+```
+
+**Confirmed identical.** The `tidymodels` abstraction adds no mathematical transformation — it simply standardizes the interface.
+
+```{r}
+#| label: show-engines
+
+# Use show_engines() to see all available computational backends for a model
+show_engines("logistic_reg")
+show_engines("linear_reg")
+```
+
+---
+
+# Part 10 — Improving Employee Safety with Data
+
+## Load and join safety data
+
+```{r}
+#| label: load-safety-data
+
+hr_data_2 <- read_csv(
+  "https://raw.githubusercontent.com/Dragana236/Data_analysis/master/hr_2.csv"
+)
+
+accident_data <- read_csv(
+  "https://raw.githubusercontent.com/Dragana236/Data_analysis/master/accident_data.csv"
+)
+
+# Join on both employee_id AND year — needed because the data spans two years
+hr_joined <- left_join(hr_data_2, accident_data, by = c("employee_id", "year"))
+head(hr_joined)
+```
+
+```{r}
+#| label: mutate-accident
+
+# NA in accident_type means no accident occurred
+hr_joined <- hr_joined |>
+  mutate(had_accident = if_else(is.na(accident_type), 0, 1))
+```
+
+## Did accident rates increase from 2016 to 2017?
+
+```{r}
+#| label: accident-rate-year
+
+hr_joined |>
+  group_by(year) |>
+  summarise(accident_rate = round(mean(had_accident), 2))
+```
+
+```{r}
+#| label: chisq-accident-year
+
+chisq.test(hr_joined$year, hr_joined$had_accident) |>
+  report()
+```
+
+Significant increase in 2017 (p < 0.05).
+
+## Which location had the biggest increase?
+
+```{r}
+#| label: accident-rates-grouped
+
+accident_rates <- hr_joined |>
+  group_by(location, year) |>
+  summarise(accident_rate = round(mean(had_accident), 2), .groups = "drop")
+
+accident_rates
+```
+
+```{r}
+#| label: accident-rates-plot
+
+accident_rates |>
+  ggplot(aes(x = factor(year), y = accident_rate)) +
+  geom_col(fill = "#e76f51") +
+  facet_wrap(~ location) +
+  theme_minimal() +
+  labs(
+    title = "Accident Rates by Location and Year",
+    subtitle = "Southfield shows the largest year-over-year increase",
+    x = "Year", y = "Accident Rate"
+  )
+```
+
+## Investigate Southfield: overtime vs. engagement
+
+```{r}
+#| label: southfield-overtime
+
+southfield <- hr_joined |> filter(location == "Southfield")
+
+southfield |>
+  group_by(year) |>
+  summarise(avg_overtime = round(mean(overtime_hours), 2))
+```
+
+```{r}
+#| label: t-test-overtime-southfield
+
+t.test(overtime_hours ~ year, data = southfield) |>
+  report()
+```
+
+No significant change in overtime — so overtime is not the driver.
+
+```{r}
+#| label: load-survey-2
+
+survey_data_2 <- read_csv(
+  "https://raw.githubusercontent.com/Dragana236/Data_analysis/master/survey_2.csv"
+)
+```
+
+```{r}
+#| label: join-safety-survey
+
+safety <- left_join(hr_joined, survey_data_2, by = c("year", "employee_id")) |>
+  mutate(
+    disengaged = if_else(engagement <= 2, 1, 0),
+    year       = factor(year)  # convert year to factor for modeling
+  )
+
+safety_southfield <- safety |> filter(location == "Southfield")
+```
+
+```{r}
+#| label: viz-disengagement-southfield
+
+safety_southfield |>
+  ggplot(aes(x = year, fill = factor(disengaged))) +
+  geom_bar(position = "fill") +
+  scale_fill_manual(values = c("0" = "#2a9d8f", "1" = "#e63946"),
+                    labels = c("0" = "Engaged", "1" = "Disengaged")) +
+  theme_minimal() +
+  labs(
+    title = "Disengagement Rate at Southfield by Year",
+    x = "Year", y = "Proportion", fill = NULL
+  )
+```
+
+```{r}
+#| label: chisq-disengagement-southfield
+
+chisq.test(safety_southfield$year, safety_southfield$disengaged) |>
+  report()
+```
+
+Disengagement increased significantly at Southfield in 2017.
+
+## Check other locations: did disengagement change everywhere?
+
+```{r}
+#| label: other-locs-tests
+
+other_locs <- safety |> filter(location != "Southfield")
+
+# Overtime: no significant change at other locations
+t.test(overtime_hours ~ year, data = other_locs) |> report()
+
+# Disengagement: no significant change at other locations
+chisq.test(other_locs$year, other_locs$disengaged) |> report()
+```
+
+The pattern is specific to Southfield — making disengagement a more plausible causal explanation.
+
+## Multiple logistic regression: confirm with modeling
+
+```{r}
+#| label: log-regression-safety
+
+# Can the year effect on accidents be explained by disengagement?
+log_regression <- glm(
+  had_accident ~ year + disengaged,
+  family = "binomial",
+  data   = safety_southfield
+)
+
+log_regression |> tidy()
+```
+
+```{r}
+#| label: log-regression-safety-report
+
+log_regression |> report()
+```
+
+**Finding:** Employee disengagement explains the increase in accident rates at Southfield between 2016 and 2017. The year effect becomes non-significant once disengagement is in the model — a textbook case of mediation.
+
+> **Important caveat:** Correlation from regression does not imply causation. We do not know whether disengagement *caused* accidents, or whether some third factor (management changes, staffing levels, equipment issues) caused both. This finding warrants further investigation, not immediate attribution.
+
+---
+
+# Summary: Base R vs. Tidymodels Equivalences
+
+| Task | Base R | Tidymodels |
+|---|---|---|
+| Linear regression | `lm(y ~ x, data)` | `linear_reg() |> set_engine("lm") |> fit(formula, data)` |
+| Logistic regression | `glm(y ~ x, data, family = "binomial")` | `logistic_reg() |> set_engine("glm") |> fit(formula, data)` |
+| Model summary | `summary(model)` | `tidy(model)` (returns tibble) |
+| Predictions | `predict(model, newdata)` | `predict(workflow, new_data)` (always a tibble) |
+| RMSE | manual calculation | `rmse(data, truth, estimate)` |
+| Train/test split | `sample()`, `subset()` | `initial_split()`, `training()`, `testing()` |
+| Cross-validation | manual loops | `vfold_cv()`, `fit_resamples()` |
+| Bootstrap | manual loops | `bootstraps()`, `map_dbl()` |
+
+The math is identical. The tidymodels interface gives you **consistency**, **composability**, and **scalability** — the same code structure that works for a simple linear regression scales to a multi-model tuning pipeline with hyperparameter search across 5 sampling recipes and 25 candidate configurations.
+
+---
+
+# Part 11 — The Bootstrap (Aside if there is time)
+
+## Background
+
+Bootstrapping is a **resampling method** that estimates the sampling distribution of a statistic by repeatedly sampling with replacement from the data. It is particularly useful when:
+
+- You want a confidence interval for a statistic that has no simple formula (e.g., the difference in medians)
+- The normality assumption of a t-test may not hold
+- Sample sizes are small
+
+Try to build off of this (https://www.tidymodels.org/learn/statistics/bootstrap/)
+
+This section is from the following [post](https://cran.r-project.org/web/packages/rsample/vignettes/Working_with_rsets.html).
+
+We will perform this portion mostly outside of the `tidymodels` format to contrasts what we did above.
+
+`rsample` can be used to create objects containing resamples of the original data. This page contains examples of how those objects can be used for data analysis.
+
+For illustration, the `attrition` data is used. From the help file:
+
+These data are from the IBM Watson Analytics Lab. The website describes the data with “Uncover the factors that lead to employee attrition and explore important questions such as ‘show me a breakdown of distance from home by job role and attrition’ or ‘compare average monthly income by education and attrition’. This is a fictional data set created by IBM data scientists.” There are 1470 rows.
+
+The data can be accessed using
+
+
+## Load the attrition data
+
+```{r}
+#| label: load-attrition
+
+data("attrition")  # from {modeldata}
+names(attrition)
+table(attrition$Attrition)
+```
+
+```{r}
+#| label: snake-case
+
+library(janitor)
+conflicts_prefer(janitor::clean_names)
+
+attrition <- attrition %>%
+    clean_names()
+
+colnames(attrition)
+
+```
+
+
+
+## Logistic regression on attrition: base R
+
+```{r}
+#| label: glm-attrition-base
+
+lr_model <- glm(
+  attrition ~ job_satisfaction + gender + monthly_income,
+  data   = attrition,
+  family = binomial
+)
+
+summary(lr_model)
+```
+
+```{r}
+#| label: mod-form
+
+# Store the formula as an object — we'll reuse it across the bootstrap loops
+mod_form <- as.formula(attrition ~ job_satisfaction + gender + monthly_income)
+```
+
+## Tidymodels equivalent
+
+```{r}
+#| label: logit-spec-attrition
+
+logit_spec <- logistic_reg(mode = "classification") |>
+  set_engine("glm")
+
+logit_fit <- fit_data(
+  attrition ~ job_satisfaction + gender + monthly_income,
+  model = logit_spec,
+  data  = attrition
+)
+
+logit_fit |> tidy() |> arrange(desc(abs(statistic)))
+```
+
+## Predicted probabilities
+
+```{r}
+#| label: attrit-pred-prob
+
+# type = "prob" returns class probabilities instead of hard class predictions
+attrit_pred <- logit_fit |>
+  predict(new_data = attrition, type = "prob") |>
+  mutate(truth = attrition$attrition)
+
+head(attrit_pred)
+```
+
+## Cross-validation on the attrition model
+
+```{r}
+#| label: rs-obj-cv
+
+set.seed(4622)
+# repeats = 10 means 10 separate rounds of 10-fold CV = 100 total folds
+rs_obj <- vfold_cv(attrition, v = 10, repeats = 10)
+rs_obj
+```
+
+Wait a minute...what just happened? Did we just do a 10-fold cross-validation 10 times?
+
+Now let’s write a function that will, for each resample:
+
+1. obtain the analysis data set (i.e. the 90% used for modeling)
+2. fit a logistic regression model
+3. predict the assessment data (the other 10% not used for the model) using the broom package
+4. determine if each sample was predicted correctly.
+
+Here is our function:
+
+```{r}
+#| label: holdout-function
+
+# A custom function that fits the model and evaluates accuracy on each fold.
+# This is the manual version of what fit_resamples() does for you automatically.
+holdout_results <- function(splits, ...) {
+  mod       <- glm(..., data = analysis(splits), family = binomial)
+  holdout   <- assessment(splits)
+  res       <- broom::augment(mod, newdata = holdout)
+  lvls      <- levels(holdout$attrition)
+  preds     <- factor(if_else(res$.fitted > 0, lvls[2], lvls[1]), levels = lvls)
+  res$correct <- preds == holdout$attrition
+  res
+}
+```
+
+```{r}
+#| label: rs-results-map
+
+# purrr::map() applies holdout_results() to every fold
+rs_obj$results  <- map(rs_obj$splits, holdout_results, mod_form)
+rs_obj$accuracy <- map_dbl(rs_obj$results, function(x) mean(x$correct))
+
+summary(rs_obj$accuracy)
+```
+
+Baseline accuracy (always predict "No") = 83.9%. Our model barely improves on this (84.01)% — a common finding when predicting rare events without proper imbalance correction. This is exactly why the attrition pipeline in later classes uses SMOTE, ADASYN, and class weights.
+
+---
+
+## Using the Bootstrap to Make Comparisons
+
+Traditionally, the bootstrap has been primarily used to empirically determine the sampling distribution of a test statistic. Given a set of samples with replacement, a statistic can be calculated on each analysis set and the results can be used to make inferences (such as confidence intervals).
+
+For example, are there differences in the median monthly income between genders?
+
+```{r}
+ggplot(attrition, aes(x = gender, y = monthly_income)) + 
+  geom_boxplot() + 
+  scale_y_log10()
+```
+
+## Bootstrap confidence intervals
+
+```{r}
+#| label: bt-median-diff-function
+
+# Does median monthly income differ between genders?
+median_diff <- function(splits) {
+  x <- analysis(splits)
+  median(x$monthly_income[x$gender == "Female"]) -
+    median(x$monthly_income[x$gender == "Male"])
+}
+```
+
+
+```{r}
+#| label: bt-resamples-wage
+
+set.seed(353)
+bt_resamples_wage <- bootstraps(attrition, times = 500)
+bt_resamples_wage$wage_diff <- map_dbl(bt_resamples_wage$splits, median_diff)
+```
+
+What does that look like?
+
+```{r}
+#| label: bt-resamples-split
+
+bt_resamples_wage$splits[[1]]
+```
+
+What does that mean?
+
+The output you provided represents a summary of one of the bootstrap samples obtained from the `bt_resamples` object. Let's break down the information:
+
+- `bt_resamples$splits`: This indicates that the `bt_resamples` object contains a list of bootstrap samples. Each bootstrap sample is stored as an element within this list.
+
+- `[[1]]`: The `[[1]]` part refers to the first bootstrap sample within the list. In this case, the summary is specific to the first bootstrap sample.
+
+- `<Analysis/Assess/Total>`: This line provides a breakdown of the number of observations in the bootstrap sample. It represents the analysis set, assessment set, and total number of observations in the sample.
+
+  - `1470`: The "Analysis" part indicates the number of observations included in the analysis set. In this case, the bootstrap sample consists of 1470 observations.
+
+  - `558`: The "Assess" part indicates the number of observations included in the assessment set. The assessment set is typically used for evaluating model performance or validation purposes. In this case, the bootstrap sample has 558 observations in the assessment set.
+
+  - `1470`: The "Total" part indicates the total number of observations in the bootstrap sample. In this case, the bootstrap sample has a total of 1470 observations.
+
+Overall, this output tells us that the first bootstrap sample extracted from `bt_resamples` consists of 1470 observations, with 545 observations allocated for assessment purposes.
+
+Ok, so then what do we do?
+
+This function is then computed across each resample:
+
+
+```{r}
+#| label: bt-wage-dist-gender
+
+ggplot(bt_resamples_wage, aes(x = wage_diff)) +
+  geom_density(adjust = 1.25, fill = "#457b9d", alpha = 0.5) +
+  theme_minimal() +
+  labs(
+    title = "Bootstrap Distribution: Difference in Median Monthly Income (Female − Male)",
+    x = "Median Income Difference ($)", y = "Density"
+  )
+```
+
+```{r}
+#| label: bt-quantile-gender
+
+# 95% confidence interval from bootstrap percentiles
+quantile(bt_resamples_wage$wage_diff, probs = c(0.025, 0.500, 0.975))
+```
+
+The confidence interval includes zero — **no evidence of a statistically significant difference** in median monthly income by gender.
+
+## Bootstrap Estimates of Model Coefficients
+Unless there is already a column in the resample object that contains the fitted model, a function can be used to fit the model and save all of the model coefficients. The `broom` [package](https://cran.r-project.org/web/packages/broom/index.html) has a `tidy` function that will save the coefficients in a data frame. Instead of returning a data frame with a row for each model term, we will save a data frame with a single row and columns for each model term. As before, `purrr::map` can be used to estimate and save these values for each split.
+
+```{r}
+#| label: bt-coefs
+
+glm_coefs <- function(splits, ...) {
+  ## use `analysis` or `as.data.frame` to get the analysis data
+  mod <- glm(..., data = analysis(splits), family = binomial)
+  as.data.frame(t(coef(mod)))
+}
+bt_resamples_wage$betas <- map(.x = bt_resamples_wage$splits, 
+                          .f = glm_coefs, 
+                          mod_form)
+bt_resamples_wage
+```
+Ahh, so now we have 500 regression models?
+
+Yes, here is what the first one looks like:
+
+
+```{r}
+#| label: bt-resamples-1
+
+bt_resamples_wage$betas[[1]]
+```
+
+Here is what the second one looks like:
+
+```{r}
+#| label: bt-resamples-2
+
+bt_resamples_wage$betas[[2]]
+```
+And so on all the way to 500.
+
+
+## Keeping Tidy
+As previously mentioned, the `broom` package contains a class called `tidy` that created representations of objects that can be easily used for analysis, plotting, etc. `rsample` contains `tidy` methods for `rset` and `rsplit` objects. For example:
+
+```{r}
+#| label: bt-first-resample
+
+first_resample <- bt_resamples_wage$splits[[1]]
+class(first_resample)
+```
+
+
+```{r}
+#| label: bt-first-resample-tidy
+
+tidy(first_resample)
+```
+
+and
+
+```{r}
+#| label: bt-resample-class
+
+class(bt_resamples_wage)
+```
+
+```{r}
+#| label: bt-resample-tidy
+
+tidy(bt_resamples_wage)
+```
+
+More on why bootstrapping works at [Cross Validated](https://stats.stackexchange.com/questions/26088/explaining-to-laypeople-why-bootstrapping-works).
+
+Also see 21.3 Bootstrapping Regression Models [here](https://www.sagepub.com/sites/default/files/upm-binaries/21122_Chapter_21.pdf) and this [paper](http://statweb.stanford.edu/~tibs/sta305files/FoxOnBootingRegInR.pdf) by John Fox using the same data with R.
+
+We'll now do another example using bootstrapping from [here](https://afit-r.github.io/bootstrapping).
+
+## Bootstrapping for Parameter Estimates
+
+Resampling methods are an indispensable tool in modern statistics. They involve repeatedly drawing samples from a training set and recomputing an item of interest on each sample. Bootstrapping is one such resampling method that repeatedly draws independent samples from our data set and provides a direct computational way of assessing uncertainty. This tutorial covers the basics of bootstrapping to estimate the accuracy of a single statistic. Note that resampling (to include bootstrapping) to improve the bias-variance tradeoff in predictive modeling is [discussed elsewhere](https://afit-r.github.io/resampling_methods).
+
+
+### tl;dr
+First, I cover the packages and data used to reproduce results displayed in this tutorial. I then discuss how boostrapping works followed by illustrating how to implement the method in R.
+
+* Prerequisites: What you need.
+* Why Bootstrap?: A short discussion of how boostrapping works.
+* Creating boostrap samples: How do you create bootstrap samples in R.
+* Applying functions: How to iterate over each sample to compute a parameter estimate.
+* Where to learn more: Resources to help you learn more.
+
+### Prerequisites
+This tutorial primarily uses the `rsample` package to create bootstrap samples but also uses the `purrr` and `ggplot2` packages (both contained in `tidyverse`). To illustrate, our example `attrition` data comes from the `rsample` package.
+
+```{r}
+#| label: bt-attrition
+
+library(tidyverse)
+library(rsample)
+
+as_tibble(attrition)
+```
+
+### Why Bootstrap?
+Direct standard error formulas as discussed in the [univariate statistical inference tutorial](https://afit-r.github.io/univariate_inference#mean) exist for various statistics and help to compute confidence intervals. However, prior to the computer age, when estimating certain parameters of the distribution (i.e. percentile points, proportions, odds ratio, and correlation coefficients), complex and laborious Taylor series were required to compute errors of an estimate. The bootstrap was developed as an alternative, computer-intensive approach to derive estimates of standard errors and confidence intervals for _any_ statistics.
+
+Bootstrapping involves repeatedly drawing independent samples from our data set (Z) to create bootstrap data sets (
+Z∗1, Z∗2,…,Z∗B). This sample is performed with _replacement_, which means that the same observation can be sampled more than once and each bootstrap sample (Z∗i) will have the same number of observations as the original data set (see Figure 5.11 in ISLR).
+
+The basic idea of bootstrapping is that inference about a population from sample data, can be modeled by resampling the sample data and performing inference about a sample from resampled data (resampled → sample → population).
+
+The bootstrap process begins with a statistic that we are interested in (^α∗). Some large number (B) of bootstrap samples are independently drawn. Each bootstrap sample is used to compute this statistic (^α∗1,^α∗2,…,^α∗B). We can then use all the bootstrapped data sets to compute the standard error of this desired statistic. (See Equation 5.8 in ISLR) or if you want to learn more about writing equations in RMarkdown go [here](https://www.statpower.net/Content/310/R%20Stuff/SampleMarkdown.html).
+
+Thus, ˆSEB serves as an estimate of the standard error of ^α estimated from the original data set.
+
+#### Wait, why would I want to do this over a traditional t-test?
+The advantage of using bootstrapping in this case is that it does not rely on assumptions about the underlying distribution of the data or the test statistic. It empirically estimates the sampling distribution by resampling the observed data multiple times. This makes it more robust to violations of assumptions and applicable to a wider range of scenarios.
+In contrast, a t-test for comparing medians would require assumptions such as normality and equal variances, which may not hold in this data set. Bootstrapping provides a non-parametric alternative that can still quantify the uncertainty in the difference between the medians, without making strong distributional assumptions.
+
+### Creating Bootstrap Samples
+The first objective in bootstrapping is to create your B bootstrap samples. We can use `rsample::bootstrap` to create an object that contains _B_ resamples of the original data.
+
+```{r}
+#| label: bt-create-10-samples
+
+# reproducibility
+set.seed(124)
+
+# create 10 bootstap samples
+(bt_samples <- bootstraps(attrition, times = 10))
+```
+
+The bootstrap samples are stored in data-frame-like `tibble` object where each bootstrap is nested in the `splits` column. We can access each bootstrap sample just as you would access parts of a list. Here, we access the first bootstrap sample stored in `bt_samples$splits[[1]]`. The `<1470/530/1470>` indicates that 1470 observations are in the bootstrap sample, 530 observations were not sampled in this bootstrap sample (meaning 1470−530=940 observations were sampled 1 or more times to make the 1470 observations in the bootstrap sample), and the last 1470 indicates the total number of observations in the original data set. Remember, when performing bootstrap sampling, each bootstrap sample will always contain the same number of observations as the original data set. To extract the first bootstrap sample we can use `rsample::analysis`.
+
+```{r}
+#| label: bt-observe-splits
+
+# observation split
+bt_samples$splits[[1]]
+## <1470/523/1470>
+
+# extract the first bootstrap sample
+analysis(bt_samples$splits[[1]]) %>% as_tibble()
+```
+
+So we have successfully created bootstrap samples and we know how to access each sample. Now its time to apply a function iteratively over each bootstrap sample to compute our desired statistic.
+
+## Bootstrap for attrition vs. non-attrition income
+
+```{r}
+#| label: bt-attrition-function
+
+statistic <- function(splits) {
+  x          <- analysis(splits)
+  median_yes <- median(x$monthly_income[x$attrition == "Yes"])
+  median_no  <- median(x$monthly_income[x$attrition == "No"])
+  median_yes - median_no
+}
+```
+
+```{r}
+#| label: bt-samples-attrition
+
+# Note: RNGkind() ensures reproducibility across R versions ≥ 3.6.0
+RNGkind(sample.kind = "Rounding")
+set.seed(123)
+bt_samples <- bootstraps(attrition, times = 2000)
+bt_samples$wage_diff <- map_dbl(bt_samples$splits, statistic)
+```
+
+```{r}
+#| label: bt-dist-attrition
+
+ggplot(bt_samples, aes(x = wage_diff)) +
+  geom_density(adjust = 1.25, fill = "#e63946", alpha = 0.5) +
+  theme_minimal() +
+  labs(
+    title = "Bootstrap Distribution: Median Income Difference (Attrition − No Attrition)",
+    x = "Median Income Difference ($)", y = "Density"
+  )
+```
+
+```{r}
+#| label: bt-quantile-attrition
+
+quantile(bt_samples$wage_diff, probs = c(0.05, 0.50, 0.95))
+```
+
+Employees who left earned a median of approximately $1,949 less per month than those who stayed. The 90% confidence interval does not include zero — this is a statistically reliable finding.
+
+---
+
+# Session Info
+
+```{r}
+#| label: session-info
+
+sessioninfo::session_info()
+```
+
+## Just the code
+
+```{r ref.label = knitr::all_labels(), echo = TRUE, eval = FALSE}
+
+```
